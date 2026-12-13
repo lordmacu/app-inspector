@@ -79,7 +79,7 @@ Los intercambios HTTP de una sesión viva **se indexan al cerrarla**. Mientras s
 
 ## El protocolo agente ↔ Inspector
 
-El formato binario entre el agente y el Inspector está documentado en [`docs/protocol.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/protocol.md) (fuente de verdad, versión 3). Resumen de lo esencial:
+El formato binario entre el agente y el Inspector está documentado en [`guias/protocolo.md`](protocolo.md) (fuente de verdad, versión 3). Resumen de lo esencial:
 
 - **Todo little-endian**, tramas `u32 len | u8 type | payload`. El Inspector rechaza tramas de 0 bytes o de más de 16 MiB; el agente rechaza comandos de más de 64 KiB (salvo uno concreto, las reglas de red, que admite hasta 4 MiB + 64 KiB).
 - **Un cliente a la vez.** La configuración es por conexión: al irse el cliente, el agente apaga la captura y vuelve a sus valores por defecto. Un cliente nuevo recibe `HELLO` de nuevo.
@@ -127,4 +127,4 @@ Un handle **no es una dirección**: es una etiqueta de JVMTI sobre un objeto viv
 - [Referencia del MCP](../mcp/index.md): todas las herramientas por área.
 - [Instalar el MCP](../instalar-mcp.md): conectar Claude con el Inspector.
 - [Recetas](../recetas/index.md): casos completos sobre una app de prueba.
-- Protocolo completo: [`docs/protocol.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/protocol.md).
+- Protocolo completo: [`guias/protocolo.md`](protocolo.md).

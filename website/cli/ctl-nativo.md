@@ -213,7 +213,7 @@ Lee los disparos con `tools\ctl.ps1 events com.example.app live --category nhook
 - **Hardware.** Con `--hw`, la tabla del agente tiene 8 entradas compartidas con `state … --hw`; la CPU limita aparte (~6 breakpoints de ejecución en arm64). Con `--hw` el breakpoint es por hilo y cada ranura emite como mucho 5 eventos/s (ráfaga de 16): lo que ves es una muestra; para datos efímeros usa inline.
 - El modo inline parchea `.text`: una lib anti-tamper puede detectarlo; con `--hw` no.
 - Módulo, `<loc>` y `--dump` no pueden llevar tabulador ni saltos de línea.
-- Detalle y trampas en [hooks-nativos.md](https://github.com/lordmacu/app-inspector/blob/main/docs/hooks-nativos.md).
+- Detalle y trampas en [hooks-nativos.md](../mcp/hooks-nativos.md).
 
 ## `ctl native-hwbp` — Breakpoint de hardware sin agente
 
@@ -266,7 +266,7 @@ Devuelve `{pid, address, opened, of, errno, samples:[{tid, pc, sp, x:[31], ret?,
 - `--ret` arma un bp por cada dirección de retorno distinta; con muchos call-sites se llena el banco de bps HW y la respuesta trae `"retBankFull":true`.
 - `--stack` exige frame pointers; funciona mejor con un bp `x` en la entrada de la función.
 - Para esperas largas o para no bloquear, usa [`ctl native-hwbp-watch`](#ctl-native-hwbp-watch-breakpoint-de-hardware-persistente).
-- Los flags `--filter`, `--chain` y `--stack` existen en el parser pero `docs/cli-referencia.md` aún no los lista.
+- Los flags `--filter`, `--chain` y `--stack` existen en el parser pero `cli/index.md` aún no los lista.
 
 ## `ctl native-hwbp-watch` — Breakpoint de hardware persistente
 

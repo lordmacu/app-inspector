@@ -100,7 +100,7 @@ Para qué sirve: ejecuta un método **dentro del proceso** de la app y devuelve 
 | `--on-new` | no | desactivado | El agente crea una instancia temporal con el constructor sin argumentos (`<init>()V`) y llama el método sobre ella. No se combina con `--on`. Si la clase no tiene ese constructor o falla, status 6 (`la clase no tiene constructor sin argumentos` / `el constructor falló al crear la instancia`). | `--on-new` |
 | `--on-main` | no | desactivado | Ejecuta en el hilo principal. | `--on-main` |
 | `--pin` | no | desactivado | Fija el objeto devuelto (su handle sobrevive a los GC hasta `unpin` o hasta cerrar la sesión). Si no se puede fijar (tope de 256), la llamada corre igual y la respuesta trae `note`. | `--pin` |
-| `--observe` | no | desactivado | Dispara las capturas armadas **dentro** de la llamada (nunca breakpoints ni reglas); la respuesta suma lo observado. Arma antes con `capture`. *(El manual en `docs/` no lo lista; está en el parser.)* | `--observe` |
+| `--observe` | no | desactivado | Dispara las capturas armadas **dentro** de la llamada (nunca breakpoints ni reglas); la respuesta suma lo observado. Arma antes con `capture`. *(El manual del CLI no lo lista; está en el parser.)* | `--observe` |
 | `--timeout s` | no | 5 | Tiempo máximo de la llamada: entero de 1 a 60. | `--timeout 10` |
 | `--sig firma` | no | — | Firma JNI para elegir una sobrecarga, p. ej. `([BII)[B` (hasta 600 caracteres). Sin ella y con varias sobrecargas, el error lista las candidatas. | `--sig '([B)Ljava/lang/String;'` |
 

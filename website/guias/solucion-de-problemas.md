@@ -13,7 +13,7 @@ Esta página reúne en un solo lugar los problemas más comunes al usar App Insp
 | `inspector_launch` falla con `la app no quedó grabando en <N>s: …` | La sesión no llegó a "grabando" dentro de `waitSeconds` | Sube el plazo (máx. 120) y revisa con `inspector_sessions` |
 | El launch responde `started:true` pero la app nunca arranca | La app no está en la lista de habilitadas: el daemon contesta `err not-enabled` en su hilo asíncrono (la respuesta inmediata siempre es "starting") | Habilítala; el mensaje que ve la herramienta es "la app no está habilitada en el Inspector" |
 | Las consultas fallan o no hay socket `@inspector.app` | El servicio de accesibilidad del Inspector está apagado (una reinstalación lo apaga) | `inspector_device prepare` lo fuerza; el MCP también lo intenta solo antes del primer pedido, de cada launch y tras un fallo de conexión |
-| "el daemon no responde" | `inspectord` no está corriendo o no contesta | `inspector_device prepare`; detalle en el [runbook de despliegue](https://github.com/lordmacu/app-inspector/blob/main/docs/despliegue-redmi-runbook.md) |
+| "el daemon no responde" | `inspectord` no está corriendo o no contesta | `inspector_device prepare`; detalle en el [runbook de despliegue](telefono-fisico.md) |
 | "sin sesión viva de `<pkg>`: lánzala con app-launch y espera a que esté grabando" | Nunca se lanzó con el Inspector | `inspector_launch` |
 | "se perdió el enlace con `<pkg>` …: relánzala con app-launch para reengancharla" / "la sesión de `<pkg>` terminó" | La sesión se desconectó o la app murió o se reinició sola | Relanza con `inspector_launch` |
 | "la sesión de `<pkg>` aún no está grabando: espera un momento" | La sesión está arrancando | Espera unos segundos y repite |
@@ -37,7 +37,7 @@ Esta página reúne en un solo lugar los problemas más comunes al usar App Insp
 - **No uses el `wrap` en físico** con apps que tengan anti-tamper: el camino sigiloso (attach-agent) ya lo evita.
 - **Varios dispositivos conectados** ("hay varios dispositivos") con `ctl.ps1`: define `ANDROID_SERIAL` antes de llamarlo.
 
-Detalle completo en el [runbook de despliegue en un dispositivo físico](https://github.com/lordmacu/app-inspector/blob/main/docs/despliegue-redmi-runbook.md).
+Detalle completo en el [runbook de despliegue en un dispositivo físico](telefono-fisico.md).
 
 ## Límites honestos de JVMTI en físico release
 

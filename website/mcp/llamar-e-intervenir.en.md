@@ -209,7 +209,7 @@ The response carries the `parkId` of the stopped thread.
 
 - **Deadlines:** if you do nothing, the stopped thread resumes on its own when the deadline runs out. `wait`, `frame` and `hold` renew it; the hard cap is 5 minutes from the stop.
 - `once` makes the breakpoint disappear when it fires.
-- **Pre-arming:** a `set` without a live session is saved and armed on every `inspector_launch` until you delete it (`clear` with `all:true`). The mechanism is detailed in the [CLI reference (`bp`)](https://github.com/lordmacu/app-inspector/blob/main/docs/cli-referencia.md#bp-puntos-de-parada).
+- **Pre-arming:** a `set` without a live session is saved and armed on every `inspector_launch` until you delete it (`clear` with `all:true`). The mechanism is detailed in the [CLI reference (`bp`)](../cli/index.md).
 - With `line`, `argN` in `condition` reads the register as it is at that line; for reliable conditions, stop at the entry.
 - Pausing the main thread freezes the app's UI: use short deadlines and `once`.
 - See variables without pausing with [inspector_capture](capturas.md) or [inspector_state](traza-y-estado.md); `inspector_undo_all` resumes everything ([primeros-pasos.md](primeros-pasos.md)).
@@ -370,4 +370,4 @@ What it is for: query which interventions an app has (status) and the log of wha
 - There is no `&&`, `||`, `<`, `>`, decimals or hexadecimal.
 - In apps with R8, use the field's **obfuscated** name (the one in the dex).
 
-Examples: `arg0 == 21`, `arg1 != null`, `arg0 == "user@example.com"`, `this.token:Ljava/lang/String; != null`, `this.mState:I == 3`. The full grammar is in the [CLI reference](https://github.com/lordmacu/app-inspector/blob/main/docs/cli-referencia.md#condiciones-if-de-bp-y-rule).
+Examples: `arg0 == 21`, `arg1 != null`, `arg0 == "user@example.com"`, `this.token:Ljava/lang/String; != null`, `this.mState:I == 3`. The full grammar is in the [CLI reference](../cli/index.md).

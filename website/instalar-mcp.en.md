@@ -52,7 +52,7 @@ Settings → Developer → Edit config, and add the same `mcpServers` block, but
 - `--serial <s>` — initial device (or the `ANDROID_SERIAL` variable). With none, it uses the only one connected in `adb devices`; with several, the tools fail with the list until you choose with `inspector_device use <serial>`.
 - `--read-only` — removes the **action** tools (`inspector_call`, `inspector_webview`, `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook`, `inspector_tap`, `inspector_swipe`, `inspector_input`, `inspector_pin`, `inspector_permission`, `inspector_undo_all`); only the read tools remain. Also with `APP_INSPECTOR_READ_ONLY=1`. Actions are **enabled** by default.
 - `--web [port]` — opens the web panel at startup on `http://127.0.0.1:<port>` (with no port, a free one; the URL is printed to stderr). Also with `APP_INSPECTOR_WEB=1` and `APP_INSPECTOR_WEB_PORT=<n>`. Without this flag the panel only opens if the agent calls `inspector_panel`.
-- `--decoders <path>` — recipes to decrypt response bodies on the PC (by default `~/.inspector/decoders.json`); see [response decoders](https://github.com/lordmacu/app-inspector/blob/main/docs/mcp-app-inspector.md#decodificadores-de-respuesta).
+- `--decoders <path>` — recipes to decrypt response bodies on the PC (by default `~/.inspector/decoders.json`); see [response decoders](mcp/index.md).
 - `--no-verify-peer` — skips socket verification (for debugging only).
 
 Any other option gives an error and the server does not start.
@@ -73,9 +73,9 @@ One MCP server talks to a single device at a time. `inspector_device list` shows
 
 ## Notes
 
-- On a physical phone with SELinux *Enforcing*, the session doesn't attach until you run `setenforce 0` (see the [deployment runbook](https://github.com/lordmacu/app-inspector/blob/main/docs/despliegue-redmi-runbook.md)).
+- On a physical phone with SELinux *Enforcing*, the session doesn't attach until you run `setenforce 0` (see the [deployment runbook](guias/telefono-fisico.md)).
 - Ports: the server doesn't listen on the network. It talks to the device through `adb forward tcp:0 localabstract:inspector.app` (an ephemeral local port that adb creates and removes on exit). With `--web` or `inspector_panel` it also opens the HTTP panel, only on `127.0.0.1` (it rejects other `Host`/origins).
 
 ---
 
-Full tool reference: [`docs/mcp-app-inspector.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/mcp-app-inspector.md) · PC CLI: [`docs/cli-referencia.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/cli-referencia.md).
+Full tool reference: [`mcp/index.md`](mcp/index.md) · PC CLI: [`cli/index.md`](cli/index.md).

@@ -41,7 +41,7 @@ Herramienta de análisis dinámico de apps Android: observa el comportamiento en
 | `magisk/` | Módulo Magisk para teléfonos físicos (se arma con `tools/build-magisk-module.ps1`). |
 | `tools/` | Scripts PowerShell: `ctl.ps1`, `device.ps1`, `start-daemon.ps1`, `inspector.ps1`, `e2e-*.ps1`, `demo-*.ps1`, benchmarks, etc. |
 | `tools/inspector-cli/` | CLI `inspector` y servidor MCP (Node): `bin/inspector.js`, `bin/mcp.js`, `lib/`, `test/`. |
-| `docs/` | Documentación (índice abajo). |
+| `docs/` | Stub: la documentación vive en https://lordmacu.github.io/app-inspector/ (índice abajo). |
 
 ## Compilar
 
@@ -55,13 +55,13 @@ El proyecto Gradle (`AppInspector`) incluye los módulos `:app` y `:fixture`. El
 
 No se repite aquí; sigue estos documentos:
 
-- Desplegar en un teléfono físico y depurarlo: [`docs/despliegue-redmi-runbook.md`](docs/despliegue-redmi-runbook.md).
-- Usar la burbuja y la pantalla Apps en el dispositivo: [`docs/burbuja-guia.md`](docs/burbuja-guia.md).
-- Usar el CLI desde la PC: [`docs/cli-referencia.md`](docs/cli-referencia.md).
-- Capturar TLS nativo (BoringSSL/Cronet) que los ganchos Java no ven: [`docs/captura-tls-nativa.md`](docs/captura-tls-nativa.md).
-- Enganchar cualquier función nativa de un `.so` por patrón de bytes o dirección y volcar registros + memoria: [`docs/hooks-nativos.md`](docs/hooks-nativos.md).
+- Desplegar en un teléfono físico y depurarlo: [`guias/telefono-fisico.md`](https://lordmacu.github.io/app-inspector/guias/telefono-fisico/).
+- Usar la burbuja y la pantalla Apps en el dispositivo: [`guias/en-el-telefono.md`](https://lordmacu.github.io/app-inspector/guias/en-el-telefono/).
+- Usar el CLI desde la PC: [`cli/index.md`](https://lordmacu.github.io/app-inspector/cli/).
+- Capturar TLS nativo (BoringSSL/Cronet) que los ganchos Java no ven: [`recetas/captura-tls-nativo.md`](https://lordmacu.github.io/app-inspector/recetas/captura-tls-nativo/).
+- Enganchar cualquier función nativa de un `.so` por patrón de bytes o dirección y volcar registros + memoria: [`mcp/hooks-nativos.md`](https://lordmacu.github.io/app-inspector/mcp/hooks-nativos/).
 - Instalar el MCP en Claude (Code/Desktop): [`website/instalar-mcp.md`](website/instalar-mcp.md).
-- Usarlo desde Claude (MCP): [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) y `tools/inspector-cli/README.md`.
+- Usarlo desde Claude (MCP): [`mcp/index.md`](https://lordmacu.github.io/app-inspector/mcp/) y `tools/inspector-cli/README.md`.
 
 En resumen: instala el APK, activa el permiso de superposición y el servicio de accesibilidad «App Inspector», levanta el daemon (`tools\start-daemon.ps1`), habilita la app en *Apps* y lánzala con inspector.
 
@@ -73,16 +73,16 @@ Cada app tiene su propia base SQLite en el almacenamiento privado del Inspector 
 
 | Documento | Qué contiene |
 |---|---|
-| [`docs/cli-referencia.md`](docs/cli-referencia.md) | Referencia completa de todos los comandos y flags de `ctl`. |
-| [`docs/burbuja-guia.md`](docs/burbuja-guia.md) | Guía de la burbuja, sus pestañas y los interruptores por app. |
+| [`cli/index.md`](https://lordmacu.github.io/app-inspector/cli/) | Referencia completa de todos los comandos y flags de `ctl`. |
+| [`guias/en-el-telefono.md`](https://lordmacu.github.io/app-inspector/guias/en-el-telefono/) | Guía de la burbuja, sus pestañas y los interruptores por app. |
 | [`website/instalar-mcp.md`](website/instalar-mcp.md) | Cómo instalar el MCP en Claude Code/Desktop y verificarlo. |
-| [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) | Guía del servidor MCP `app-inspector` para agentes. |
-| [`docs/captura-tls-nativa.md`](docs/captura-tls-nativa.md) | Capturar TLS nativo (BoringSSL/Cronet) con el flag `--native-tls`. |
-| [`docs/estado-en-vivo.md`](docs/estado-en-vivo.md) | Estado en vivo: vigilar campos, contenedores y memoria nativa; valor actual, historial y búsqueda (`state`, `inspector_state`). |
-| [`docs/manual-memcap.md`](docs/manual-memcap.md) | Capturar el claro de un cliente nativo que cifra en su propia `.so` (`--memcap`). |
-| [`docs/traza-sin-hilo-principal.md`](docs/traza-sin-hilo-principal.md) | Por qué la traza excluye el hilo principal (UI) por defecto y cómo encenderlo (`--main`). |
-| [`docs/memoria-nativa.md`](docs/memoria-nativa.md) | Leer memoria de un `.so` (`modules`, `native-read`). |
-| [`docs/hooks-nativos.md`](docs/hooks-nativos.md) | Enganchar funciones nativas por patrón/dirección y volcar registros + memoria (`native-hook`). |
-| [`docs/despliegue-redmi-runbook.md`](docs/despliegue-redmi-runbook.md) | Runbook para desplegar en un teléfono físico (Redmi, Magisk) y sus trampas. |
-| [`docs/protocol.md`](docs/protocol.md) | Protocolo binario agente ↔ Inspector (v3). |
+| [`mcp/index.md`](https://lordmacu.github.io/app-inspector/mcp/) | Guía del servidor MCP `app-inspector` para agentes. |
+| [`recetas/captura-tls-nativo.md`](https://lordmacu.github.io/app-inspector/recetas/captura-tls-nativo/) | Capturar TLS nativo (BoringSSL/Cronet) con el flag `--native-tls`. |
+| [`mcp/traza-y-estado.md`](https://lordmacu.github.io/app-inspector/mcp/traza-y-estado/) | Estado en vivo: vigilar campos, contenedores y memoria nativa; valor actual, historial y búsqueda (`state`, `inspector_state`). |
+| [`guias/red-nativa.md`](https://lordmacu.github.io/app-inspector/guias/red-nativa/) | Capturar el claro de un cliente nativo que cifra en su propia `.so` (`--memcap`). |
+| [`mcp/traza-y-estado.md`](https://lordmacu.github.io/app-inspector/mcp/traza-y-estado/) | Por qué la traza excluye el hilo principal (UI) por defecto y cómo encenderlo (`--main`). |
+| [`mcp/memoria-nativa.md`](https://lordmacu.github.io/app-inspector/mcp/memoria-nativa/) | Leer memoria de un `.so` (`modules`, `native-read`). |
+| [`mcp/hooks-nativos.md`](https://lordmacu.github.io/app-inspector/mcp/hooks-nativos/) | Enganchar funciones nativas por patrón/dirección y volcar registros + memoria (`native-hook`). |
+| [`guias/telefono-fisico.md`](https://lordmacu.github.io/app-inspector/guias/telefono-fisico/) | Runbook para desplegar en un teléfono físico (Redmi, Magisk) y sus trampas. |
+| [`guias/protocolo.md`](https://lordmacu.github.io/app-inspector/guias/protocolo/) | Protocolo binario agente ↔ Inspector (v3). |
 | [`tools/inspector-cli/README.md`](tools/inspector-cli/README.md) | CLI de Node y servidor MCP: instalación, opciones, tests. |

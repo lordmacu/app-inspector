@@ -12,7 +12,7 @@ Comandos de **observación** de `ctl` (`tools\ctl.ps1`): leen la traza, los even
 
 ## `ctl trace` — Traza de métodos de una sesión
 
-Para qué sirve: lista los eventos de la traza de métodos (clase, método, hilo, argumentos) de una sesión, con paginación por `seq`. El hilo principal no se traza salvo que lanzaras con `--main` (ver [trazar sin el hilo principal](https://github.com/lordmacu/app-inspector/blob/main/docs/traza-sin-hilo-principal.md)).
+Para qué sirve: lista los eventos de la traza de métodos (clase, método, hilo, argumentos) de una sesión, con paginación por `seq`. El hilo principal no se traza salvo que lanzaras con `--main` (ver [trazar sin el hilo principal](../mcp/traza-y-estado.md)).
 
 | | |
 |---|---|
@@ -518,7 +518,7 @@ tools\ctl.ps1 jank com.example.app live
 ```
 
 ### Notas y límites
-- Tiempo máximo: 120 s. Solo tiene datos si la sesión se lanzó con `--trace --main`: sin el hilo principal trazado no hay análisis de jank (ver `profile` y [trazar sin el hilo principal](https://github.com/lordmacu/app-inspector/blob/main/docs/traza-sin-hilo-principal.md)).
+- Tiempo máximo: 120 s. Solo tiene datos si la sesión se lanzó con `--trace --main`: sin el hilo principal trazado no hay análisis de jank (ver `profile` y [trazar sin el hilo principal](../mcp/traza-y-estado.md)).
 
 ---
 
@@ -611,7 +611,7 @@ tools\ctl.ps1 find-value com.example.app live "Bearer abc123" --ci
 
 ## `ctl state` — Estado en vivo
 
-Para qué sirve: vigila campos, contenedores (StateFlow/LiveData/Compose) y memoria nativa, y muestra los valores actuales. No exige *Permitir intervenir*; máximo 32 vigilancias por app. Detalle y recetas: [estado en vivo](https://github.com/lordmacu/app-inspector/blob/main/docs/estado-en-vivo.md). Para ver el arranque, vigila **antes** de lanzar la app.
+Para qué sirve: vigila campos, contenedores (StateFlow/LiveData/Compose) y memoria nativa, y muestra los valores actuales. No exige *Permitir intervenir*; máximo 32 vigilancias por app. Detalle y recetas: [estado en vivo](../mcp/traza-y-estado.md). Para ver el arranque, vigila **antes** de lanzar la app.
 
 | | |
 |---|---|

@@ -14,7 +14,7 @@ Code on [GitHub](https://github.com/lordmacu/app-inspector). The module map come
 | `fixture/` | Test app the e2e tests run against. |
 | `magisk/` | Magisk module for physical phones (built with `tools/build-magisk-module.ps1`). |
 | `tools/` | PowerShell scripts: `ctl.ps1`, `device.ps1`, `start-daemon.ps1`, `e2e-*.ps1`, `demo-*.ps1`, etc. |
-| `docs/` | Manuals; their index is [`docs/README.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/README.md). |
+| `docs/` | Just a stub: the documentation lives on this site. The manuals read by `inspector_help` are in `tools/inspector-cli/help/`. |
 | `website/` | This site. |
 
 ## Building
@@ -27,7 +27,7 @@ Requirements: JDK, Android SDK and Node >= 21 (`engines` in `tools/inspector-cli
 
 The Gradle project (`AppInspector`) includes the `:app` and `:fixture` modules (`settings.gradle.kts`). The C++ agent ships inside the APK, so there is no separate build step.
 
-To deploy to a physical phone, follow the [deployment runbook](https://github.com/lordmacu/app-inspector/blob/main/docs/despliegue-redmi-runbook.md) and the [Physical phone](telefono-fisico.md) guide.
+To deploy to a physical phone, follow the [deployment runbook](telefono-fisico.md) and the [Physical phone](telefono-fisico.md) guide.
 
 ## Tests
 

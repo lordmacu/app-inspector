@@ -38,7 +38,7 @@ App (Kotlin): el flag `--memcap` viaja por **dos rutas**:
   → `QueryHandlers.launch` → `InspectorConnection.launch` (`service/ForegroundApp.kt`) → `InspectorService.launch`
   → `SessionController` → `DaemonClient.launch(memCap)`.
 
-Docs: `docs/captura-tls-nativa.md` (sección `--memcap`), `docs/cli-referencia.md`.
+Docs: `recetas/captura-tls-nativo.md` (sección `--memcap`), `cli/index.md`.
 
 ## 3. Requisitos del dispositivo
 

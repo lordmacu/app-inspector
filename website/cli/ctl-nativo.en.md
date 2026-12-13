@@ -213,7 +213,7 @@ Read the hits with `tools\ctl.ps1 events com.example.app live --category nhook`.
 - **Hardware.** With `--hw`, the agent's table has 8 entries shared with `state … --hw`; the CPU limits separately (~6 execution breakpoints on arm64). With `--hw` the breakpoint is per thread and each slot emits at most 5 events/s (burst of 16): what you see is a sample; for ephemeral data use inline.
 - Inline mode patches `.text`: an anti-tamper lib may detect it; with `--hw` it cannot.
 - Module, `<loc>` and `--dump` cannot contain tabs or line breaks.
-- Details and pitfalls in [hooks-nativos.md](https://github.com/lordmacu/app-inspector/blob/main/docs/hooks-nativos.md).
+- Details and pitfalls in [hooks-nativos.md](../mcp/hooks-nativos.md).
 
 ## `ctl native-hwbp` — Agentless hardware breakpoint
 
@@ -266,7 +266,7 @@ It returns `{pid, address, opened, of, errno, samples:[{tid, pc, sp, x:[31], ret
 - `--ret` arms one bp per distinct return address; with many call sites the HW bp bank fills up and the response carries `"retBankFull":true`.
 - `--stack` requires frame pointers; it works best with an `x` bp at the function's entry.
 - For long waits or to avoid blocking, use [`ctl native-hwbp-watch`](ctl-nativo.md).
-- The `--filter`, `--chain` and `--stack` flags exist in the parser but `docs/cli-referencia.md` does not list them yet.
+- The `--filter`, `--chain` and `--stack` flags exist in the parser but `cli/index.md` does not list them yet.
 
 ## `ctl native-hwbp-watch` — Persistent hardware breakpoint
 

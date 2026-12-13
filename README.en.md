@@ -41,7 +41,7 @@ A dynamic analysis tool for Android apps: it observes runtime behavior (methods,
 | `magisk/` | Magisk module for physical phones (built with `tools/build-magisk-module.ps1`). |
 | `tools/` | PowerShell scripts: `ctl.ps1`, `device.ps1`, `start-daemon.ps1`, `inspector.ps1`, `e2e-*.ps1`, `demo-*.ps1`, benchmarks, etc. |
 | `tools/inspector-cli/` | The `inspector` CLI and MCP server (Node): `bin/inspector.js`, `bin/mcp.js`, `lib/`, `test/`. |
-| `docs/` | Documentation (index below). |
+| `docs/` | Stub: the documentation lives at https://lordmacu.github.io/app-inspector/ (index below). |
 
 ## Build
 
@@ -55,13 +55,13 @@ The Gradle project (`AppInspector`) includes the `:app` and `:fixture` modules. 
 
 Not repeated here; follow these documents (in Spanish):
 
-- Deploy on a physical phone and debug it: [`docs/despliegue-redmi-runbook.md`](docs/despliegue-redmi-runbook.md).
-- Use the bubble and the Apps screen on the device: [`docs/burbuja-guia.md`](docs/burbuja-guia.md).
-- Use the CLI from the PC: [`docs/cli-referencia.md`](docs/cli-referencia.md).
-- Capture native TLS (BoringSSL/Cronet) that the Java hooks do not see: [`docs/captura-tls-nativa.md`](docs/captura-tls-nativa.md).
-- Hook any native function of a `.so` by byte pattern or address and dump registers + memory: [`docs/hooks-nativos.md`](docs/hooks-nativos.md).
+- Deploy on a physical phone and debug it: [`guias/telefono-fisico.md`](https://lordmacu.github.io/app-inspector/guias/telefono-fisico/).
+- Use the bubble and the Apps screen on the device: [`guias/en-el-telefono.md`](https://lordmacu.github.io/app-inspector/guias/en-el-telefono/).
+- Use the CLI from the PC: [`cli/index.md`](https://lordmacu.github.io/app-inspector/cli/).
+- Capture native TLS (BoringSSL/Cronet) that the Java hooks do not see: [`recetas/captura-tls-nativo.md`](https://lordmacu.github.io/app-inspector/recetas/captura-tls-nativo/).
+- Hook any native function of a `.so` by byte pattern or address and dump registers + memory: [`mcp/hooks-nativos.md`](https://lordmacu.github.io/app-inspector/mcp/hooks-nativos/).
 - Install the MCP in Claude (Code/Desktop): [`website/instalar-mcp.md`](website/instalar-mcp.md).
-- Use it from Claude (MCP): [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) and `tools/inspector-cli/README.md`.
+- Use it from Claude (MCP): [`mcp/index.md`](https://lordmacu.github.io/app-inspector/mcp/) and `tools/inspector-cli/README.md`.
 
 In short: install the APK, enable the overlay permission and the "App Inspector" accessibility service, start the daemon (`tools\start-daemon.ps1`), enable the app in *Apps* and launch it with the inspector.
 
@@ -73,16 +73,16 @@ Each app has its own SQLite database in the Inspector's private storage (`databa
 
 | Document | What it contains |
 |---|---|
-| [`docs/cli-referencia.md`](docs/cli-referencia.md) | Complete reference of all `ctl` commands and flags. |
-| [`docs/burbuja-guia.md`](docs/burbuja-guia.md) | Guide to the bubble, its tabs and the per-app switches. |
+| [`cli/index.md`](https://lordmacu.github.io/app-inspector/cli/) | Complete reference of all `ctl` commands and flags. |
+| [`guias/en-el-telefono.md`](https://lordmacu.github.io/app-inspector/guias/en-el-telefono/) | Guide to the bubble, its tabs and the per-app switches. |
 | [`website/instalar-mcp.md`](website/instalar-mcp.md) | How to install the MCP in Claude Code/Desktop and verify it. |
-| [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) | Guide to the `app-inspector` MCP server for agents. |
-| [`docs/captura-tls-nativa.md`](docs/captura-tls-nativa.md) | Capture native TLS (BoringSSL/Cronet) with the `--native-tls` flag. |
-| [`docs/estado-en-vivo.md`](docs/estado-en-vivo.md) | Live state: watch fields, containers and native memory; current value, history and search (`state`, `inspector_state`). |
-| [`docs/manual-memcap.md`](docs/manual-memcap.md) | Capture the plaintext of a native client that encrypts in its own `.so` (`--memcap`). |
-| [`docs/traza-sin-hilo-principal.md`](docs/traza-sin-hilo-principal.md) | Why the trace excludes the main (UI) thread by default and how to turn it on (`--main`). |
-| [`docs/memoria-nativa.md`](docs/memoria-nativa.md) | Read memory of a `.so` (`modules`, `native-read`). |
-| [`docs/hooks-nativos.md`](docs/hooks-nativos.md) | Hook native functions by pattern/address and dump registers + memory (`native-hook`). |
-| [`docs/despliegue-redmi-runbook.md`](docs/despliegue-redmi-runbook.md) | Runbook to deploy on a physical phone (Redmi, Magisk) and its pitfalls. |
-| [`docs/protocol.md`](docs/protocol.md) | Binary agent ↔ Inspector protocol (v3). |
+| [`mcp/index.md`](https://lordmacu.github.io/app-inspector/mcp/) | Guide to the `app-inspector` MCP server for agents. |
+| [`recetas/captura-tls-nativo.md`](https://lordmacu.github.io/app-inspector/recetas/captura-tls-nativo/) | Capture native TLS (BoringSSL/Cronet) with the `--native-tls` flag. |
+| [`mcp/traza-y-estado.md`](https://lordmacu.github.io/app-inspector/mcp/traza-y-estado/) | Live state: watch fields, containers and native memory; current value, history and search (`state`, `inspector_state`). |
+| [`guias/red-nativa.md`](https://lordmacu.github.io/app-inspector/guias/red-nativa/) | Capture the plaintext of a native client that encrypts in its own `.so` (`--memcap`). |
+| [`mcp/traza-y-estado.md`](https://lordmacu.github.io/app-inspector/mcp/traza-y-estado/) | Why the trace excludes the main (UI) thread by default and how to turn it on (`--main`). |
+| [`mcp/memoria-nativa.md`](https://lordmacu.github.io/app-inspector/mcp/memoria-nativa/) | Read memory of a `.so` (`modules`, `native-read`). |
+| [`mcp/hooks-nativos.md`](https://lordmacu.github.io/app-inspector/mcp/hooks-nativos/) | Hook native functions by pattern/address and dump registers + memory (`native-hook`). |
+| [`guias/telefono-fisico.md`](https://lordmacu.github.io/app-inspector/guias/telefono-fisico/) | Runbook to deploy on a physical phone (Redmi, Magisk) and its pitfalls. |
+| [`guias/protocolo.md`](https://lordmacu.github.io/app-inspector/guias/protocolo/) | Binary agent ↔ Inspector protocol (v3). |
 | [`tools/inspector-cli/README.md`](tools/inspector-cli/README.md) | Node CLI and MCP server: installation, options, tests. |

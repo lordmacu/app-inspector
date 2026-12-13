@@ -22,12 +22,12 @@ CLI `inspector` (y base del servidor MCP) sobre el socket de consultas del Inspe
 
 ## Servidor MCP (`bin/mcp.js`)
 
-`node tools/inspector-cli/bin/mcp.js [--serial s] [--read-only] [--no-verify-peer] [--web [puerto]] [--decoders ruta]` (stdio). Sin `--serial` autodetecta el dispositivo en el primer pedido. Variables: `APP_INSPECTOR_READ_ONLY=1`, `APP_INSPECTOR_WEB=1` y `APP_INSPECTOR_WEB_PORT=<n>`. `--decoders` carga recetas de descifrado de respuestas (por defecto `~/.inspector/decoders.json`; ver `docs/mcp-app-inspector.md`). Copia `mcp.example.json` como `.mcp.json` en la raíz del repo.
+`node tools/inspector-cli/bin/mcp.js [--serial s] [--read-only] [--no-verify-peer] [--web [puerto]] [--decoders ruta]` (stdio). Sin `--serial` autodetecta el dispositivo en el primer pedido. Variables: `APP_INSPECTOR_READ_ONLY=1`, `APP_INSPECTOR_WEB=1` y `APP_INSPECTOR_WEB_PORT=<n>`. `--decoders` carga recetas de descifrado de respuestas (por defecto `~/.inspector/decoders.json`; ver `mcp/index.md`). Copia `mcp.example.json` como `.mcp.json` en la raíz del repo.
 
 - Por defecto expone 36 herramientas: 20 de solo lectura (`readOnlyHint: true`, incluida `inspector_help`), `inspector_launch`, `inspector_reconnect`, `inspector_device`, `inspector_state`, `inspector_capture` (`set`/`list`/`get` de capturas; `set` no está en `--read-only`), `inspector_panel` (abre el panel web: `open`/`status`) y 10 de acción (`inspector_call`, `inspector_webview`, `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook`, `inspector_tap`, `inspector_input`, `inspector_pin`, `inspector_permission`, `inspector_undo_all`); las de acción llevan `readOnlyHint: false`, así que Claude Code pide permiso en cada llamada.
 - `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`) quita las 10 de acción: quedan 26.
 - `inspector_device` (`list` / `use <serial>`) cambia de dispositivo en caliente, también el panel `--web` del mismo proceso. La elección es de ese proceso: otra sesión MCP no se entera. `prepare` arranca `inspectord` y enciende la accesibilidad del Inspector si hace falta; el MCP ya lo hace solo antes del primer pedido, de cada launch/reconnect y tras un fallo de conexión (`lib/prepare.js`).
-- Instrucciones del servidor: el cliente recibe al conectar un resumen de qué puede y qué no puede hacer (`lib/help.js`, `INSTRUCTIONS`); `inspector_help <tema>` da el detalle desde `docs/*.md` y el catálogo se genera desde `lib/tools.js`.
+- Instrucciones del servidor: el cliente recibe al conectar un resumen de qué puede y qué no puede hacer (`lib/help.js`, `INSTRUCTIONS`); `inspector_help <tema>` da el detalle desde `tools/inspector-cli/help/*.md` y el catálogo se genera desde `lib/tools.js`.
 - Las respuestas se recortan a 24 KB (`lib/compact.js`); `next` sirve de `after` para la página siguiente.
 - Comandos que el Inspector conectado no conoce → `isError` "esta versión del Inspector no soporta `<comando>`".
 

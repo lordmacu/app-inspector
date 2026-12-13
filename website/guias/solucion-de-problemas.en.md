@@ -13,7 +13,7 @@ This page gathers in one place the most common problems when using App Inspector
 | `inspector_launch` fails with `la app no quedó grabando en <N>s: …` (the app did not end up recording within N s) | The session did not reach "recording" within `waitSeconds` | Raise the timeout (max 120) and check with `inspector_sessions` |
 | The launch answers `started:true` but the app never starts | The app is not in the enabled list: the daemon answers `err not-enabled` in its asynchronous thread (the immediate response is always "starting") | Enable it; the message the tool sees is "la app no está habilitada en el Inspector" (the app is not enabled in the Inspector) |
 | Queries fail or there is no `@inspector.app` socket | The Inspector's accessibility service is off (a reinstall turns it off) | `inspector_device prepare` forces it; the MCP also tries by itself before the first request, before each launch and after a connection failure |
-| "el daemon no responde" (the daemon does not respond) | `inspectord` is not running or does not answer | `inspector_device prepare`; details in the [deployment runbook](https://github.com/lordmacu/app-inspector/blob/main/docs/despliegue-redmi-runbook.md) |
+| "el daemon no responde" (the daemon does not respond) | `inspectord` is not running or does not answer | `inspector_device prepare`; details in the [deployment runbook](telefono-fisico.md) |
 | "sin sesión viva de `<pkg>`: lánzala con app-launch y espera a que esté grabando" (no live session for pkg: launch it with app-launch and wait until it is recording) | It was never launched with the Inspector | `inspector_launch` |
 | "se perdió el enlace con `<pkg>` …: relánzala con app-launch para reengancharla" (the link to pkg was lost: relaunch it to re-hook) / "la sesión de `<pkg>` terminó" (the session of pkg ended) | The session disconnected or the app died or restarted on its own | Relaunch with `inspector_launch` |
 | "la sesión de `<pkg>` aún no está grabando: espera un momento" (the session of pkg is not recording yet: wait a moment) | The session is starting | Wait a few seconds and repeat |
@@ -37,7 +37,7 @@ This page gathers in one place the most common problems when using App Inspector
 - **Do not use `wrap` on a physical phone** with apps that have anti-tamper: the stealthy path (attach-agent) already avoids it.
 - **Several devices connected** ("hay varios dispositivos", there are several devices) with `ctl.ps1`: set `ANDROID_SERIAL` before calling it.
 
-Full details in the [deployment runbook on a physical device](https://github.com/lordmacu/app-inspector/blob/main/docs/despliegue-redmi-runbook.md).
+Full details in the [deployment runbook on a physical device](telefono-fisico.md).
 
 ## Honest JVMTI limits on physical release builds
 

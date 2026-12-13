@@ -46,7 +46,7 @@ test('tema desconocido da código 2 con la lista de temas', async () => {
 
 test('una sección inexistente da código 4 nombrando archivo y sección', async () => {
   const alt = { roto: { summary: 'x', file: 'mcp-app-inspector.md', section: '9. No existe' } };
-  await fails(readTopic('roto', alt), 4, /docs\/mcp-app-inspector\.md § 9\. No existe/);
+  await fails(readTopic('roto', alt), 4, /help\/mcp-app-inspector\.md § 9\. No existe/);
 });
 
 test('el tema estado-en-vivo existe, resuelve y las instrucciones nombran inspector_state', async () => {

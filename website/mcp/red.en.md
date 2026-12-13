@@ -3,7 +3,7 @@
 These tools show what the app says over the network. `inspector_network` lists and details the requests the app makes through the Java stack (OkHttp and similar), as the Inspector sees them. `inspector_export_postman` turns what was captured into a Postman collection. `inspector_pcap` pulls a `.pcap` from the device. `inspector_webview` works on the app's WebView (pages, JS and the page's network).
 
 !!! warning "What the Java network layer sees and what it doesn't"
-    `inspector_network` only sees traffic that goes through the app's Java stack. If the app uses native TLS (Cronet, statically linked BoringSSL, Go), those requests do not show up here. For that you need to launch with `nativeTls` or with memory capture (`memcap`). See [hooks-nativos.md](hooks-nativos.md) and the manuals in the repo: [native TLS capture](https://github.com/lordmacu/app-inspector/blob/main/docs/captura-tls-nativa.md), [native BoringSSL/Go network](https://github.com/lordmacu/app-inspector/blob/main/docs/manual-red-nativa-boringssl-go.md) and [memcap](https://github.com/lordmacu/app-inspector/blob/main/docs/manual-memcap.md).
+    `inspector_network` only sees traffic that goes through the app's Java stack. If the app uses native TLS (Cronet, statically linked BoringSSL, Go), those requests do not show up here. For that you need to launch with `nativeTls` or with memory capture (`memcap`). See [hooks-nativos.md](hooks-nativos.md) and the manuals in the repo: [native TLS capture](../recetas/captura-tls-nativo.md), [native BoringSSL/Go network](../guias/red-nativa.md) and [memcap](../guias/red-nativa.md).
 
 Typical flow:
 
@@ -46,7 +46,7 @@ What it is for: listing the session's network requests, viewing the detail (head
 
 ### Response decoders
 
-If recipes are loaded (`--decoders <path>` or `~/.inspector/decoders.json`) and the request URL contains a recipe's `url` pattern (substring, case-insensitive), the detail (with `id`) adds `decoded`, `decoder` and, if a step fails, `error`. Decoding happens on your PC over what was already captured: nothing goes out to the network. The available steps are `base64`, `hex`, `gunzip`, `inflate`, `slice`, `aes-ctr`, `aes-gcm`, `sha256`, `utf8` and `json`. With a recipe, the MCP requests the body up to 64 KB so it can decompress or decrypt, and `decoded` is cut to 8 KB with `decodedTotal` holding the total. The full schema is in the [MCP manual](https://github.com/lordmacu/app-inspector/blob/main/docs/mcp-app-inspector.md).
+If recipes are loaded (`--decoders <path>` or `~/.inspector/decoders.json`) and the request URL contains a recipe's `url` pattern (substring, case-insensitive), the detail (with `id`) adds `decoded`, `decoder` and, if a step fails, `error`. Decoding happens on your PC over what was already captured: nothing goes out to the network. The available steps are `base64`, `hex`, `gunzip`, `inflate`, `slice`, `aes-ctr`, `aes-gcm`, `sha256`, `utf8` and `json`. With a recipe, the MCP requests the body up to 64 KB so it can decompress or decrypt, and `decoded` is cut to 8 KB with `decodedTotal` holding the total. The full schema is in the [MCP manual](index.md).
 
 Example `~/.inspector/decoders.json`:
 
@@ -146,7 +146,7 @@ Returns `{pcFile, stats:{requests, withResponse, skipped}}`.
 - It recognizes HTTP/1 and the portal's JSON envelopes (request with `portalCode`/`apkVersion`; response with `status`+`headers`+`body` inside the JSON). It filters out analytics.
 - It discards copies of the same memcpy (`stats.skipped.dup`).
 - With `source:"crypto"`, see [capturas.md](capturas.md) to capture `Cipher`.
-- For native traffic see the [memcap](https://github.com/lordmacu/app-inspector/blob/main/docs/manual-memcap.md) manual.
+- For native traffic see the [memcap](../guias/red-nativa.md) manual.
 
 ## `inspector_pcap` — Network capture to .pcap
 

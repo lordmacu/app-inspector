@@ -63,7 +63,7 @@ Entries keep the order of the original (Spanish) names, which match the UI label
 :   File R8/ProGuard generates at build time with the correspondence between original and obfuscated names. It is uploaded with `inspector_mapping` (from 1 byte to 200 MiB), once per app version, and must be the one from **the same build** that is installed. See [getting started](../mcp/primeros-pasos.md).
 
 **`memcap`**
-:   Launch mode that rewrites, via the GOT and scoped to one native module, the calls to `memcpy`/`memmove`/`__memcpy_chk` and stores as an event of category `memcap` every buffer that looks like cleartext HTTP or JSON. It is used to see the cleartext of a native client with symbol-less BoringSSL, where `nativeTls` does not reach. See [network](../mcp/red.md) and the [memcap manual](https://github.com/lordmacu/app-inspector/blob/main/docs/manual-memcap.md).
+:   Launch mode that rewrites, via the GOT and scoped to one native module, the calls to `memcpy`/`memmove`/`__memcpy_chk` and stores as an event of category `memcap` every buffer that looks like cleartext HTTP or JSON. It is used to see the cleartext of a native client with symbol-less BoringSSL, where `nativeTls` does not reach. See [network](../mcp/red.md) and the [memcap manual](red-nativa.md).
 
 ## N
 

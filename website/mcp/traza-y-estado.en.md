@@ -64,7 +64,7 @@ The response adds `methods` with the full signature of each match, which tells o
 ### Notes and limits
 
 - Requires launching with trace (`inspector_launch {trace:true}`). Without trace there are no events.
-- **The main (UI) thread is not traced by default**: tracing it overloads the app and can trigger an ANR. If you need it, launch with `main:true`. Details in [trace without the main thread](https://github.com/lordmacu/app-inspector/blob/main/docs/traza-sin-hilo-principal.md).
+- **The main (UI) thread is not traced by default**: tracing it overloads the app and can trigger an ANR. If you need it, launch with `main:true`. Details in [trace without the main thread](traza-y-estado.md).
 - The response is truncated to 24 KB: if `truncated` is `true`, request the next page with `after` = `next`.
 - With a mapping loaded after recording, the `methods` signature comes out obfuscated.
 - To turn trace on/off or change filters without relaunching, use `inspector_trace_set`.
@@ -273,7 +273,7 @@ What it is for: watches the app's state while it runs: what value a field has no
 | **Restarts or alters the app** | Does not relaunch. With watched fields ART deoptimizes the app (slower): remove what you do not use |
 
 !!! tip
-    Before using it, read the recipe from the help topic: `inspector_help {"topic":"estado-en-vivo","section":"0"}`, or the [full manual](https://github.com/lordmacu/app-inspector/blob/main/docs/estado-en-vivo.md). To see the app's startup, watch BEFORE `inspector_launch`: saved watches are armed before `Application.onCreate`.
+    Before using it, read the recipe from the help topic: `inspector_help {"topic":"estado-en-vivo","section":"0"}`, or the [full manual](traza-y-estado.md). To see the app's startup, watch BEFORE `inspector_launch`: saved watches are armed before `Application.onCreate`.
 
 ### Parameters
 
@@ -439,7 +439,7 @@ Finds the live `RecyclerView`s and returns `candidates` `{recycler, adapter, fie
 - `current`, `history` and `search` read the session database: they work even if the app is dead (use `session`). They have a 5 s deadline per call; if it expires, the response comes out with `truncated:true`.
 - `watch-native` with `hw` uses about 4 CPU watchpoints (the agent's 8-entry table is shared with `native_hook` with `hw:true`; see [native hooks](hooks-nativos.md)).
 - Writes done with `Unsafe`, `VarHandle` or `Atomic*FieldUpdater` are not seen, nor is the initial value from a container's constructor. In release apps, `postValue` may be inlined by R8; `list` → `frameworksStatus` indicates it.
-- Typical errors: "Ya hay 32 vigilancias…" → `unwatch` the extra ones; "el campo X no está declarado en Y" → watch the class that declares it; "Relanza la app para vigilar…" → `inspector_launch`; "…no está disponible en modo solo lectura" → the MCP is running with `--read-only`. The full table is in the [live state manual](https://github.com/lordmacu/app-inspector/blob/main/docs/estado-en-vivo.md).
+- Typical errors: "Ya hay 32 vigilancias…" → `unwatch` the extra ones; "el campo X no está declarado en Y" → watch the class that declares it; "Relanza la app para vigilar…" → `inspector_launch`; "…no está disponible en modo solo lectura" → the MCP is running with `--read-only`. The full table is in the [live state manual](traza-y-estado.md).
 - Related: `inspector_find_value` (includes the `state` part), `inspector_capture` ([captures](capturas.md)) for what a method returns with a full stack.
 
 

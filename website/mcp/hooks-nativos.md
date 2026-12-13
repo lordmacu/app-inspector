@@ -166,7 +166,7 @@ Con `hw:true`: el breakpoint es por hilo (los hilos nuevos se rescanean cada ~25
 - Para orden de ejecución de ~6 funciones: ganchos `hw:true` en cada entrada y ordena los eventos por `ts`.
 - Los ganchos siguen instalados al desconectar la PC; quítalos con `clear`.
 - Relacionadas: [memoria-nativa.md](memoria-nativa.md) (`inspector_modules`, `inspector_native_find`), [hwbp.md](hwbp.md), [traza-y-estado.md](traza-y-estado.md).
-- Manual completo: [docs/hooks-nativos.md](https://github.com/lordmacu/app-inspector/blob/main/docs/hooks-nativos.md).
+- Manual completo: [mcp/hooks-nativos.md](hooks-nativos.md).
 
 ## `inspector_native_trace_value` — Rastrear quién lee/escribe un valor en memoria
 

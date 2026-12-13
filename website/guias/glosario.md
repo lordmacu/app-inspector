@@ -61,7 +61,7 @@ Lista alfabética de los términos que aparecen en el sitio, con una definición
 :   Archivo que R8/ProGuard genera al compilar con la correspondencia entre nombres originales y ofuscados. Se sube con `inspector_mapping` (de 1 byte a 200 MiB), una vez por versión de la app, y debe ser el de **la misma build** instalada. Ver [primeros pasos](../mcp/primeros-pasos.md).
 
 **`memcap`**
-:   Modo de lanzamiento que reescribe por GOT, acotado a un módulo nativo, las llamadas a `memcpy`/`memmove`/`__memcpy_chk` y guarda como evento de categoría `memcap` cada buffer que parece HTTP o JSON en claro. Sirve para ver el claro de un cliente nativo con BoringSSL sin símbolos, donde `nativeTls` no llega. Ver [red](../mcp/red.md) y el [manual de memcap](https://github.com/lordmacu/app-inspector/blob/main/docs/manual-memcap.md).
+:   Modo de lanzamiento que reescribe por GOT, acotado a un módulo nativo, las llamadas a `memcpy`/`memmove`/`__memcpy_chk` y guarda como evento de categoría `memcap` cada buffer que parece HTTP o JSON en claro. Sirve para ver el claro de un cliente nativo con BoringSSL sin símbolos, donde `nativeTls` no llega. Ver [red](../mcp/red.md) y el [manual de memcap](red-nativa.md).
 
 ## N
 

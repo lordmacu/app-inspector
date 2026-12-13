@@ -78,7 +78,7 @@ What it is for: asks **the Inspector app** (not the daemon) to launch the app wi
 | `<pkg>` | yes | — | App package. | `com.example.app` |
 | `--trace` | no | off | Method trace from startup. | `--trace` |
 | `--main` | no | off | Includes the main (UI) thread in the trace; off by default so as not to flood the app (ANR). | `--main` |
-| `--native-tls` | no | off | Captures the native TLS (BoringSSL/Cronet) that the Java hooks do not see. Recommended **without** `--trace` (light mode). See [native TLS capture](https://github.com/lordmacu/app-inspector/blob/main/docs/captura-tls-nativa.md). | `--native-tls` |
+| `--native-tls` | no | off | Captures the native TLS (BoringSSL/Cronet) that the Java hooks do not see. Recommended **without** `--trace` (light mode). See [native TLS capture](../recetas/captura-tls-nativo.md). | `--native-tls` |
 | `--late` | no | off | Attaches to the live process without relaunching; the flow itself enables it automatically for apps with anti-tamper. | `--late` |
 | `--memcap <module>` | no | off | Captures the plaintext of a native client that encrypts in its own lib (no symbols, where `--native-tls` does not reach). Hooks the GOT `memcpy`/`memmove` **of that module** (e.g. `libnet_core.so`) and emits the buffers that look like HTTP/JSON as `events --category memcap` events (they do not go to `net`). The module must satisfy `AgentOptions.validMemCap`: `.so` name with `A-Za-z0-9_.+-`, 1 to 128 characters. With no value, or with an invalid value or one starting with `--`, it prints the `usage`. | `--memcap libnet_core.so` |
 
@@ -97,7 +97,7 @@ It prints the JSON of the launch query; the immediate reply says it started, but
 ### Notes and limits
 - Waits up to 120 s for the reply.
 - Without the accessibility service enabled it replies `err el servicio de accesibilidad del Inspector está apagado: actívalo en Ajustes > Accesibilidad` (code 1).
-- `--memcap` is only wired into `app-launch` (and into the daemon's direct `launch`, but the latter is not the route that records); the MCP tool `inspector_launch` does not expose it. Full manual: [manual-memcap](https://github.com/lordmacu/app-inspector/blob/main/docs/manual-memcap.md).
+- `--memcap` is only wired into `app-launch` (and into the daemon's direct `launch`, but the latter is not the route that records); the MCP tool `inspector_launch` does not expose it. Full manual: [manual-memcap](../guias/red-nativa.md).
 - To recover a dropped session without relaunching, use `app-reconnect`.
 
 ---

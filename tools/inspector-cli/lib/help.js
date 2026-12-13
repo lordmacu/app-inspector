@@ -1,10 +1,10 @@
-// Ayuda para agentes: temas leídos de docs/*.md del repo (por sección `## …`) y el catálogo generado desde toolDefinitions.
+// Ayuda para agentes: temas leídos de help/*.md del paquete (por sección `## …`) y el catálogo generado desde toolDefinitions.
 import { readFile } from 'node:fs/promises';
 import { InspectorError } from './transport.js';
 
-const DOCS = new URL('../../../docs/', import.meta.url);
+const DOCS = new URL('../help/', import.meta.url);
 
-/** tema → resumen + fuente (archivo de docs/ y, opcional, título de la sección `## `). Sin file: lo arma tools.js. */
+/** tema → resumen + fuente (archivo de help/ y, opcional, título de la sección `## `). Sin file: lo arma tools.js. */
 export const TOPICS = {
   flujo: { summary: 'pasos recomendados: descubrir, lanzar, observar, llamar, intervenir, limpiar', file: 'mcp-app-inspector.md', section: '5. Flujo para un agente' },
   permisos: { summary: 'qué puertas tiene cada app (habilitada, llamar, intervenir) y quién las abre', file: 'mcp-app-inspector.md', section: '3. Permisos' },
@@ -26,7 +26,7 @@ export const TOPICS = {
 export async function readTopic(name, topics = TOPICS) {
   const t = topics[name];
   if (!t) throw new InspectorError(`tema desconocido: ${name}; temas: ${Object.keys(topics).join(', ')}`, 2);
-  const where = `docs/${t.file}${t.section ? ` § ${t.section}` : ''}`;
+  const where = `help/${t.file}${t.section ? ` § ${t.section}` : ''}`;
   let text;
   try { text = (await readFile(new URL(t.file, DOCS), 'utf8')).replace(/\r\n/g, '\n'); }
   catch { throw new InspectorError(`la ayuda ${name} apunta a ${where}, que no existe`, 4); }

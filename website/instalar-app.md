@@ -56,4 +56,4 @@ En la pantalla **Apps** del Inspector, habilita la app que quieres inspeccionar.
 Listo. Ya puedes lanzarla con el inspector desde Claude ([instalar el MCP](instalar-mcp.md)) o desde la PC con el CLI (`tools/ctl.ps1`).
 
 !!! tip "Teléfono físico (Magisk, SELinux)"
-    En un teléfono físico real hay pasos extra: módulo Magisk, `setenforce 0` y *late-attach* al proceso ya vivo. Sigue el [runbook de despliegue](https://github.com/lordmacu/app-inspector/blob/main/docs/despliegue-redmi-runbook.md).
+    En un teléfono físico real hay pasos extra: módulo Magisk, `setenforce 0` y *late-attach* al proceso ya vivo. Sigue el [runbook de despliegue](guias/telefono-fisico.md).

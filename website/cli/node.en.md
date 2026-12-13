@@ -1135,7 +1135,7 @@ What it's for: opens a panel in the browser (single page that queries `/api/*`; 
 | `--port n` | no | 0 (random free port) | Integer from 0 to 65535; any other value, error. | `--port 8765` |
 | `--read-only` | no | off (or `APP_INSPECTOR_READ_ONLY=1`) | Rejects actions (rules, breakpoints, `undo-all`) with 403. | `--read-only` |
 | `--no-verify-peer` | no | off | Skips the socket check. | `--no-verify-peer` |
-| `--decoders path` | no | `~/.inspector/decoders.json` | Recipes file to decrypt responses (see [`docs/mcp-app-inspector.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/mcp-app-inspector.md)). | `--decoders ./decoders.json` |
+| `--decoders path` | no | `~/.inspector/decoders.json` | Recipes file to decrypt responses (see [`mcp/index.md`](../mcp/index.md)). | `--decoders ./decoders.json` |
 
 ### Examples
 

@@ -68,4 +68,4 @@ con pynacl (valida loader + relocs + stubs + call). Exit 0 = OK.
 ## Caso de referencia
 Cerrar la fórmula `frame_key = MD5(shared ++ field2)` del handler 3004 (`FUN_005930f4`): inyectar un
 `shared` conocido en `0x79a0b0`, correr el handler sobre el `conn` vivo (faulting) y volcar el preimage
-del MD5 inline. Ver `docs/inspector-feature-captura-tls-boringssl.md` y la memoria del proyecto.
+del MD5 inline. Ver la guía de red nativa (https://lordmacu.github.io/app-inspector/guias/red-nativa/) y la memoria del proyecto.

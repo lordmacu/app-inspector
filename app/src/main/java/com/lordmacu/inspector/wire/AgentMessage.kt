@@ -23,7 +23,7 @@ sealed interface AgentMessage {
         val ts: Long, val tid: Int, val hookId: Int, val phase: Int, val objId: Long, val values: List<WireValue>,
     ) : AgentMessage
 
-    /** Respuesta a un comando con `reqId` (protocolo v3, convención `reqId` de docs/protocol.md). */
+    /** Respuesta a un comando con `reqId` (protocolo v3, convención `reqId` de https://lordmacu.github.io/app-inspector/guias/protocolo/). */
     sealed interface Reply : AgentMessage { val reqId: Int }
 
     /**
@@ -67,7 +67,7 @@ sealed interface AgentMessage {
     /** Conjunto COMPLETO de librerías nativas de red (protocolo v3, 0x0A); el último reemplaza al anterior. */
     data class NativeLibs(val libs: List<NativeLib>) : AgentMessage
 
-    // Intervención (fase 7, 0x11-0x14; docs/protocol.md). Solo si AGENT_CAPS anunció INTERVENE.
+    // Intervención (fase 7, 0x11-0x14; https://lordmacu.github.io/app-inspector/guias/protocolo/). Solo si AGENT_CAPS anunció INTERVENE.
 
     /** IV_PARKED: un hilo quedó detenido en el punto de parada [bpId]. [reason]: 0 punto de parada, 1 paso. [thisHandle] 0 = sin this. */
     data class IvParked(
@@ -81,10 +81,10 @@ sealed interface AgentMessage {
     /** IV_FRAME: locales del marco [depth] de un hilo detenido (respuesta a IV_INSPECT). */
     data class IvFrame(override val reqId: Int, val parkId: Int, val depth: Int, val locals: List<IvLocal>) : Reply
 
-    /** IV_EVENT: algo que el agente hizo o rechazó ([kind], ver docs/protocol.md). Canal de ganchos. */
+    /** IV_EVENT: algo que el agente hizo o rechazó ([kind], ver https://lordmacu.github.io/app-inspector/guias/protocolo/). Canal de ganchos. */
     data class IvEvent(val ts: Long, val tid: Int, val kind: Int, val ruleId: Int, val objId: Long, val detail: String) : AgentMessage
 
-    // API (fase 9, 0x16-0x17; docs/protocol.md). 0x15 reservado sin uso.
+    // API (fase 9, 0x16-0x17; https://lordmacu.github.io/app-inspector/guias/protocolo/). 0x15 reservado sin uso.
 
     /**
      * CALL_RESULT (0x16). [status]: 0 ok, 1 ocupado, 2 no soportado, 3 no existe, 6 argumento inválido, 8 tipo incompatible,
@@ -125,7 +125,7 @@ sealed interface AgentMessage {
     }
 
     companion object {
-        /** Versión máxima del protocolo que entiende el Inspector (HELLO.version). Ver docs/protocol.md. */
+        /** Versión máxima del protocolo que entiende el Inspector (HELLO.version). Ver https://lordmacu.github.io/app-inspector/guias/protocolo/. */
         const val PROTOCOL_VERSION = 3
     }
 }

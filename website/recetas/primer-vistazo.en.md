@@ -235,7 +235,7 @@ inspector tool trace '{"pkg":"com.lordmacu.fixture","method":"Reloj.tic","limit"
 
 **The lever.** `inspector_launch {trace:true}` puts the JVMTI agent in from startup and leaves a live session that records the entry of every method. `inspector_methods_live` is the "map" (you read, tap the app, read only what's new with `after`), `inspector_trace` is the "magnifying glass" (`include` by package, `method` by name, `sinceSeconds` by time window). In an obfuscated app, filter by the app's root package (the `applicationId` is usually preserved) or by a method you already know, and see which raw names show up.
 
-**Why the UI thread isn't traced by default.** Tracing every method of the main thread overloads it: the app slows down to the point of triggering an ANR. That's why `inspector_launch` skips it; if you really need it, add `main:true`, knowing it means more noise and more risk. Details and reasons in [trace without the main thread](https://github.com/lordmacu/app-inspector/blob/main/docs/traza-sin-hilo-principal.md).
+**Why the UI thread isn't traced by default.** Tracing every method of the main thread overloads it: the app slows down to the point of triggering an ANR. That's why `inspector_launch` skips it; if you really need it, add `main:true`, knowing it means more noise and more risk. Details and reasons in [trace without the main thread](../mcp/traza-y-estado.md).
 
 **Golden rules.** (1) Launch with `inspector_launch`, not with a loose `am start`, or it won't record. (2) Always narrow with `include` or `method`: an unfiltered trace fills up with framework. (3) Observing needs no permissions; only when you want to intervene (call, change values) will you need *Allow call* or *Allow intervene*.
 

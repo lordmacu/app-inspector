@@ -100,7 +100,7 @@ What it is for: runs a method **inside the process** of the app and returns its 
 | `--on-new` | no | off | The agent creates a temporary instance with the no-argument constructor (`<init>()V`) and calls the method on it. Not combinable with `--on`. If the class has no such constructor or it fails, status 6 (`la clase no tiene constructor sin argumentos` / `el constructor falló al crear la instancia`). | `--on-new` |
 | `--on-main` | no | off | Runs on the main thread. | `--on-main` |
 | `--pin` | no | off | Pins the returned object (its handle survives GCs until `unpin` or until the session closes). If it cannot be pinned (cap of 256), the call still runs and the response carries `note`. | `--pin` |
-| `--observe` | no | off | Triggers the armed captures **inside** the call (never breakpoints or rules); the response adds what was observed. Arm them first with `capture`. *(The manual in `docs/` does not list it; it is in the parser.)* | `--observe` |
+| `--observe` | no | off | Triggers the armed captures **inside** the call (never breakpoints or rules); the response adds what was observed. Arm them first with `capture`. *(The CLI manual does not list it; it is in the parser.)* | `--observe` |
 | `--timeout s` | no | 5 | Maximum call time: integer from 1 to 60. | `--timeout 10` |
 | `--sig firma` | no | — | JNI signature to pick an overload, e.g. `([BII)[B` (up to 600 characters). Without it and with several overloads, the error lists the candidates. | `--sig '([B)Ljava/lang/String;'` |
 

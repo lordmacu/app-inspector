@@ -52,7 +52,7 @@ Ajustes → Desarrollador → Editar config, y agrega el mismo bloque `mcpServer
 - `--serial <s>` — dispositivo inicial (o la variable `ANDROID_SERIAL`). Sin ninguno, usa el único conectado en `adb devices`; con varios, las herramientas fallan con la lista hasta que elijas con `inspector_device use <serial>`.
 - `--read-only` — quita las herramientas de **acción** (`inspector_call`, `inspector_webview`, `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook`, `inspector_tap`, `inspector_swipe`, `inspector_input`, `inspector_pin`, `inspector_permission`, `inspector_undo_all`); quedan solo las de lectura. También con `APP_INSPECTOR_READ_ONLY=1`. Las acciones vienen **activadas** por defecto.
 - `--web [puerto]` — abre al arrancar el panel web en `http://127.0.0.1:<puerto>` (sin puerto, uno libre; la URL sale por stderr). También con `APP_INSPECTOR_WEB=1` y `APP_INSPECTOR_WEB_PORT=<n>`. Sin este flag el panel se abre solo si el agente llama a `inspector_panel`.
-- `--decoders <ruta>` — recetas para descifrar cuerpos de respuesta en la PC (por defecto `~/.inspector/decoders.json`); ver [decodificadores de respuesta](https://github.com/lordmacu/app-inspector/blob/main/docs/mcp-app-inspector.md#decodificadores-de-respuesta).
+- `--decoders <ruta>` — recetas para descifrar cuerpos de respuesta en la PC (por defecto `~/.inspector/decoders.json`); ver [decodificadores de respuesta](mcp/index.md).
 - `--no-verify-peer` — salta la verificación del socket (solo para depurar).
 
 Cualquier otra opción da error y el servidor no arranca.
@@ -73,9 +73,9 @@ Un servidor MCP habla con un solo dispositivo a la vez. `inspector_device list` 
 
 ## Notas
 
-- En un teléfono físico con SELinux *Enforcing* la sesión no engancha hasta poner `setenforce 0` (ver el [runbook de despliegue](https://github.com/lordmacu/app-inspector/blob/main/docs/despliegue-redmi-runbook.md)).
+- En un teléfono físico con SELinux *Enforcing* la sesión no engancha hasta poner `setenforce 0` (ver el [runbook de despliegue](guias/telefono-fisico.md)).
 - Puertos: el servidor no escucha en la red. Habla con el dispositivo por `adb forward tcp:0 localabstract:inspector.app` (un puerto efímero local que crea adb y se quita al salir). Con `--web` o `inspector_panel` abre además el panel HTTP, solo en `127.0.0.1` (rechaza otros `Host`/orígenes).
 
 ---
 
-Referencia completa de las herramientas: [`docs/mcp-app-inspector.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/mcp-app-inspector.md) · CLI de la PC: [`docs/cli-referencia.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/cli-referencia.md).
+Referencia completa de las herramientas: [`mcp/index.md`](mcp/index.md) · CLI de la PC: [`cli/index.md`](cli/index.md).

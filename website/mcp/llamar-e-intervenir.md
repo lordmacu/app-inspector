@@ -209,7 +209,7 @@ La respuesta trae el `parkId` del hilo detenido.
 
 - **Plazos:** si no haces nada, el hilo detenido se reanuda solo al agotarse el plazo. `wait`, `frame` y `hold` lo renuevan; el tope duro es 5 minutos desde la parada.
 - `once` hace que el punto desaparezca al dispararse.
-- **Pre-armado:** un `set` sin sesión viva queda guardado y se arma en cada `inspector_launch` hasta que lo borres (`clear` con `all:true`). El detalle del mecanismo está en la [referencia del CLI (`bp`)](https://github.com/lordmacu/app-inspector/blob/main/docs/cli-referencia.md#bp-puntos-de-parada).
+- **Pre-armado:** un `set` sin sesión viva queda guardado y se arma en cada `inspector_launch` hasta que lo borres (`clear` con `all:true`). El detalle del mecanismo está en la [referencia del CLI (`bp`)](../cli/index.md).
 - Con `line`, `argN` en `condition` lee el registro tal como esté en esa línea; para condiciones fiables, para en la entrada.
 - Pausar el hilo principal congela la UI de la app: usa plazos cortos y `once`.
 - Ve variables sin pausar con [inspector_capture](capturas.md) o [inspector_state](traza-y-estado.md); `inspector_undo_all` reanuda todo ([primeros-pasos.md](primeros-pasos.md)).
@@ -370,4 +370,4 @@ Para qué sirve: consultar qué intervenciones tiene una app (estado) y el regis
 - No existen `&&`, `||`, `<`, `>`, decimales ni hexadecimal.
 - En apps con R8 usa el nombre **ofuscado** del campo (el del dex).
 
-Ejemplos: `arg0 == 21`, `arg1 != null`, `arg0 == "user@example.com"`, `this.token:Ljava/lang/String; != null`, `this.mState:I == 3`. La gramática completa está en la [referencia del CLI](https://github.com/lordmacu/app-inspector/blob/main/docs/cli-referencia.md#condiciones-if-de-bp-y-rule).
+Ejemplos: `arg0 == 21`, `arg1 != null`, `arg0 == "user@example.com"`, `this.token:Ljava/lang/String; != null`, `this.mState:I == 3`. La gramática completa está en la [referencia del CLI](../cli/index.md).

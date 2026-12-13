@@ -12,7 +12,7 @@
 
 ## `ctl trace` — Method trace for a session
 
-What it is for: lists the method trace events (class, method, thread, arguments) of a session, paginated by `seq`. The main thread is not traced unless you launched with `--main` (see [tracing without the main thread](https://github.com/lordmacu/app-inspector/blob/main/docs/traza-sin-hilo-principal.md)).
+What it is for: lists the method trace events (class, method, thread, arguments) of a session, paginated by `seq`. The main thread is not traced unless you launched with `--main` (see [tracing without the main thread](../mcp/traza-y-estado.md)).
 
 | | |
 |---|---|
@@ -518,7 +518,7 @@ tools\ctl.ps1 jank com.example.app live
 ```
 
 ### Notes and limits
-- Maximum time: 120 s. It only has data if the session was launched with `--trace --main`: without the main thread traced there is no jank analysis (see `profile` and [tracing without the main thread](https://github.com/lordmacu/app-inspector/blob/main/docs/traza-sin-hilo-principal.md)).
+- Maximum time: 120 s. It only has data if the session was launched with `--trace --main`: without the main thread traced there is no jank analysis (see `profile` and [tracing without the main thread](../mcp/traza-y-estado.md)).
 
 ---
 
@@ -611,7 +611,7 @@ tools\ctl.ps1 find-value com.example.app live "Bearer abc123" --ci
 
 ## `ctl state` — Live state
 
-What it is for: watches fields, containers (StateFlow/LiveData/Compose) and native memory, and shows the current values. It does not require *Allow intervene*; maximum 32 watches per app. Details and recipes: [live state](https://github.com/lordmacu/app-inspector/blob/main/docs/estado-en-vivo.md). To see startup, watch **before** launching the app.
+What it is for: watches fields, containers (StateFlow/LiveData/Compose) and native memory, and shows the current values. It does not require *Allow intervene*; maximum 32 watches per app. Details and recipes: [live state](../mcp/traza-y-estado.md). To see startup, watch **before** launching the app.
 
 | | |
 |---|---|

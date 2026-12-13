@@ -61,7 +61,7 @@ You get `primerPaso`, `herramientas` and `index`.
 
 - The `estado` topic is not the app's live state: it is the Inspector's current situation (device, read-only, panel, apps and permissions). The app's live state is the `estado-en-vivo` topic and the [inspector_state](traza-y-estado.md) tool.
 - Long topics arrive truncated with the `sections` list: request one with `section`.
-- Most topics are read from the repo's manuals (`docs/`); the `herramientas` topic is generated from the code.
+- Most topics are read from the repo's manuals (`tools/inspector-cli/help/`); the `herramientas` topic is generated from the code.
 
 ---
 

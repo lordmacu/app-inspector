@@ -235,7 +235,7 @@ inspector tool trace '{"pkg":"com.lordmacu.fixture","method":"Reloj.tic","limit"
 
 **La palanca.** `inspector_launch {trace:true}` pone el agente JVMTI desde el arranque y deja una sesión viva que registra la entrada de cada método. `inspector_methods_live` es el «mapa» (lees, tocas la app, lees solo lo nuevo con `after`), `inspector_trace` es la «lupa» (`include` por paquete, `method` por nombre, `sinceSeconds` por ventana de tiempo). En una app ofuscada filtra por el paquete raíz de la app (suele conservarse el `applicationId`) o por el método que ya conoces, y mira qué nombres crudos aparecen.
 
-**Por qué el hilo UI no se traza por defecto.** Trazar cada método del hilo principal lo satura: la app se ralentiza hasta el punto de disparar un ANR. Por eso `inspector_launch` lo omite; si de verdad lo necesitas, añade `main:true` sabiendo que es más ruido y más riesgo. Detalle y razones en [traza sin hilo principal](https://github.com/lordmacu/app-inspector/blob/main/docs/traza-sin-hilo-principal.md).
+**Por qué el hilo UI no se traza por defecto.** Trazar cada método del hilo principal lo satura: la app se ralentiza hasta el punto de disparar un ANR. Por eso `inspector_launch` lo omite; si de verdad lo necesitas, añade `main:true` sabiendo que es más ruido y más riesgo. Detalle y razones en [traza sin hilo principal](../mcp/traza-y-estado.md).
 
 **Reglas de oro.** (1) Lanza con `inspector_launch`, no con un `am start` suelto, o no grabará. (2) Acota siempre con `include` o `method`: una traza sin filtro se llena de framework. (3) Observar no exige permisos; solo cuando quieras intervenir (llamar, cambiar valores) necesitarás «Permitir llamar» o «Permitir intervenir».
 

@@ -79,7 +79,7 @@ The HTTP exchanges of a live session are **indexed when it is closed**. While it
 
 ## The agent ↔ Inspector protocol
 
-The binary format between the agent and the Inspector is documented in [`docs/protocol.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/protocol.md) (source of truth, version 3). A summary of the essentials:
+The binary format between the agent and the Inspector is documented in [`guias/protocolo.md`](protocolo.md) (source of truth, version 3). A summary of the essentials:
 
 - **Everything is little-endian**, frames `u32 len | u8 type | payload`. The Inspector rejects frames of 0 bytes or more than 16 MiB; the agent rejects commands over 64 KiB (except one specific one, the network rules, which allows up to 4 MiB + 64 KiB).
 - **One client at a time.** Configuration is per connection: when the client leaves, the agent turns capture off and goes back to its defaults. A new client receives `HELLO` again.
@@ -127,4 +127,4 @@ A handle **is not an address**: it is a JVMTI tag on a live object. That is why 
 - [MCP reference](../mcp/index.md): all the tools by area.
 - [Install the MCP](../instalar-mcp.md): connect Claude to the Inspector.
 - [Recipes](../recetas/index.md): complete cases on a test app.
-- Full protocol: [`docs/protocol.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/protocol.md).
+- Full protocol: [`guias/protocolo.md`](protocolo.md).

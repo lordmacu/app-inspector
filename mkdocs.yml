@@ -46,12 +46,14 @@ nav:
       - La app en el teléfono: guias/en-el-telefono.md
       - Desplegar en un teléfono físico: guias/telefono-fisico.md
       - "Red nativa: por dónde empezar": guias/red-nativa.md
+      - "Capturar TLS y UDP con ganchos de hardware": guias/tls-udp-hardware.md
       - Permisos y modo solo lectura: guias/permisos.md
       - El panel web: guias/panel-web.md
       - Decodificadores de respuesta: guias/decodificadores.md
       - Solución de problemas y límites: guias/solucion-de-problemas.md
       - Glosario: guias/glosario.md
       - Para desarrolladores del inspector: guias/para-desarrolladores.md
+      - "Protocolo binario": guias/protocolo.md
   - Referencia del MCP:
       - Portada: mcp/index.md
       - Primeros pasos: mcp/primeros-pasos.md
@@ -119,6 +121,8 @@ plugins:
             La app en el teléfono: The app on the phone
             Desplegar en un teléfono físico: Deploy on a physical phone
             "Red nativa: por dónde empezar": "Native network: where to start"
+            Capturar TLS y UDP con ganchos de hardware: Capture TLS and UDP with hardware breakpoints
+            Protocolo binario: Binary protocol
             Permisos y modo solo lectura: Permissions and read-only mode
             El panel web: The web panel
             Decodificadores de respuesta: Response decoders

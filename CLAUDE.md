@@ -15,7 +15,7 @@ Las puertas de cada app (habilitada, "Permitir llamar", "Permitir intervenir") v
 
 ## Dónde está qué
 
-- `app/` — Kotlin (app Android + daemon root) · `agent/` — agente JVMTI (C/C++, arm64 y x86_64) · `tools/inspector-cli/` — CLI + servidor MCP (Node) · `docs/` — manuales (`docs/README.md` es el índice; `docs/mcp-app-inspector.md` documenta el MCP).
+- `app/` — Kotlin (app Android + daemon root) · `agent/` — agente JVMTI (C/C++, arm64 y x86_64) · `tools/inspector-cli/` — CLI + servidor MCP (Node) · documentación en el sitio https://lordmacu.github.io/app-inspector/ (el MCP: https://lordmacu.github.io/app-inspector/mcp/); `tools/inspector-cli/help/` son los manuales que lee `inspector_help`.
 
 ## Desarrollo
 

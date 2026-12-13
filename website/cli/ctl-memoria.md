@@ -766,7 +766,7 @@ sleep 6000
 ```
 
 ### Notas y límites
-- Documentación de la memoria nativa y de otros flujos con `mem`: [memoria nativa](https://github.com/lordmacu/app-inspector/blob/main/docs/memoria-nativa.md).
+- Documentación de la memoria nativa y de otros flujos con `mem`: [memoria nativa](../mcp/memoria-nativa.md).
 - Pasos del mismo estilo para intervenir: `ivs` ([ctl-intervenir](ctl-intervenir.md)).
 - `mem` habla con el agente directamente: no necesita que la app Inspector tenga la sesión registrada, pero exige que no haya otro cliente conectado al agente.
 

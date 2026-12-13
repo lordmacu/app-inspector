@@ -298,7 +298,7 @@ inspector_state {"pkg":"com.lordmacu.fixture","action":"unwatch","target":"com.l
 - «inspector_state watch no está disponible en modo solo lectura» → el MCP corre con `--read-only` → avisa al usuario: `current`, `list`, `history` y `search` sí funcionan.
 
 ## Siguiente paso
-- Vigilar StateFlow, LiveData y Compose: `inspector_state` con `action:"frameworks"` (escenario `estado-contenedores` de la app de prueba). Manual: [estado en vivo](https://github.com/lordmacu/app-inspector/blob/main/docs/estado-en-vivo.md).
+- Vigilar StateFlow, LiveData y Compose: `inspector_state` con `action:"frameworks"` (escenario `estado-contenedores` de la app de prueba). Manual: [estado en vivo](../mcp/traza-y-estado.md).
 - Referencia completa de la herramienta: [traza y estado](../mcp/traza-y-estado.md).
 
 <!-- VERIFICAR:

@@ -64,7 +64,7 @@ La respuesta añade `methods` con la firma completa de cada coincidencia, que di
 ### Notas y límites
 
 - Requiere lanzar con traza (`inspector_launch {trace:true}`). Sin traza no hay eventos.
-- **El hilo principal (UI) no se traza por defecto**: trazarlo satura la app y puede disparar un ANR. Si lo necesitas, lanza con `main:true`. Detalle en [traza sin hilo principal](https://github.com/lordmacu/app-inspector/blob/main/docs/traza-sin-hilo-principal.md).
+- **El hilo principal (UI) no se traza por defecto**: trazarlo satura la app y puede disparar un ANR. Si lo necesitas, lanza con `main:true`. Detalle en [traza sin hilo principal](traza-y-estado.md).
 - La respuesta se recorta a 24 KB: si `truncated` es `true`, pide la siguiente página con `after` = `next`.
 - Con un mapping cargado después de grabar, la firma de `methods` sale ofuscada.
 - Para activar/desactivar la traza o cambiar filtros sin relanzar usa `inspector_trace_set`.
@@ -273,7 +273,7 @@ Para qué sirve: vigila el estado de la app mientras corre: qué valor tiene un 
 | **Relanza o altera la app** | No relanza. Con campos vigilados ART desoptimiza la app (más lenta): quita lo que no uses |
 
 !!! tip
-    Antes de usarla lee la receta del tema de ayuda: `inspector_help {"topic":"estado-en-vivo","section":"0"}`, o el [manual completo](https://github.com/lordmacu/app-inspector/blob/main/docs/estado-en-vivo.md). Para ver el arranque de la app, vigila ANTES de `inspector_launch`: las vigilancias guardadas se arman antes de `Application.onCreate`.
+    Antes de usarla lee la receta del tema de ayuda: `inspector_help {"topic":"estado-en-vivo","section":"0"}`, o el [manual completo](traza-y-estado.md). Para ver el arranque de la app, vigila ANTES de `inspector_launch`: las vigilancias guardadas se arman antes de `Application.onCreate`.
 
 ### Parámetros
 
@@ -439,7 +439,7 @@ Busca los `RecyclerView` vivos y devuelve `candidates` `{recycler, adapter, fiel
 - `current`, `history` y `search` leen la base de la sesión: funcionan aunque la app esté muerta (usa `session`). Tienen un plazo de 5 s por llamada; si se vence, la respuesta sale con `truncated:true`.
 - `watch-native` con `hw` usa unos 4 watchpoints del CPU (la tabla del agente, de 8 entradas, se comparte con `native_hook` con `hw:true`; ver [hooks nativos](hooks-nativos.md)).
 - No se ven las escrituras hechas con `Unsafe`, `VarHandle` o `Atomic*FieldUpdater`, ni el valor inicial del constructor de un contenedor. En apps release, `postValue` puede estar inlineado por R8; `list` → `frameworksStatus` lo indica.
-- Errores típicos: "Ya hay 32 vigilancias…" → `unwatch` las que sobren; "el campo X no está declarado en Y" → vigila la clase que lo declara; "Relanza la app para vigilar…" → `inspector_launch`; "…no está disponible en modo solo lectura" → el MCP corre con `--read-only`. La tabla completa está en el [manual de estado en vivo](https://github.com/lordmacu/app-inspector/blob/main/docs/estado-en-vivo.md).
+- Errores típicos: "Ya hay 32 vigilancias…" → `unwatch` las que sobren; "el campo X no está declarado en Y" → vigila la clase que lo declara; "Relanza la app para vigilar…" → `inspector_launch`; "…no está disponible en modo solo lectura" → el MCP corre con `--read-only`. La tabla completa está en el [manual de estado en vivo](traza-y-estado.md).
 - Relacionadas: `inspector_find_value` (incluye la parte `state`), `inspector_capture` ([capturas](capturas.md)) para lo que devuelve un método con pila completa.
 
 

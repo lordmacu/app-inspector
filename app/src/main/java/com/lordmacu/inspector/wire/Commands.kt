@@ -15,7 +15,7 @@ object Commands {
     }
 
     /**
-     * HOOKS_ADD (v3): `u32 reqId, u16 n, str × n` (líneas de la gramática de ganchos, docs/protocol.md). El agente
+     * HOOKS_ADD (v3): `u32 reqId, u16 n, str × n` (líneas de la gramática de ganchos, https://lordmacu.github.io/app-inspector/guias/protocolo/). El agente
      * contesta con un [AgentMessage.HooksResult] del mismo [reqId]. Solo a agentes con `HELLO.version >= 3`.
      */
     fun hooksAdd(reqId: Int, lines: List<String>): ByteArray {
@@ -288,7 +288,7 @@ object Commands {
     /** Igual que [limits] de 4 bytes (alias que usa InspectorCtl con agentes v1). */
     fun limitsV1(maxStringBytes: Int) = limits(maxStringBytes)
 
-    /** Tope de BYTES por defecto del agente (64 KiB, ver docs/protocol.md). */
+    /** Tope de BYTES por defecto del agente (64 KiB, ver https://lordmacu.github.io/app-inspector/guias/protocolo/). */
     const val DEFAULT_MAX_BYTES = 64 * 1024
 
     private fun le(n: Int, f: ByteBuffer.() -> Unit) =

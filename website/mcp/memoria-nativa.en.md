@@ -16,7 +16,7 @@ Typical flow:
 3. `inspector_native_crypto_scan` → locate the crypto; then hook it with [hooks-nativos](hooks-nativos.md) or [hwbp](hwbp.md).
 4. `inspector_native_dump` → download a large region to the PC for offline analysis.
 
-Supporting manuals: [native memory](https://github.com/lordmacu/app-inspector/blob/main/docs/memoria-nativa.md), [CLI reference](https://github.com/lordmacu/app-inspector/blob/main/docs/cli-referencia.md) and [native BoringSSL/Go networking](https://github.com/lordmacu/app-inspector/blob/main/docs/manual-red-nativa-boringssl-go.md).
+Supporting manuals: [native memory](memoria-nativa.md), [CLI reference](../cli/index.md) and [native BoringSSL/Go networking](../guias/red-nativa.md).
 
 ## `inspector_modules` — Loaded native modules
 

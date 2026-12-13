@@ -1135,7 +1135,7 @@ Para qué sirve: abre un panel en el navegador (página única que consulta `/ap
 | `--port n` | no | 0 (puerto libre al azar) | Entero de 0 a 65535; otro valor, error. | `--port 8765` |
 | `--read-only` | no | apagado (o `APP_INSPECTOR_READ_ONLY=1`) | Rechaza las acciones (reglas, puntos de parada, `undo-all`) con 403. | `--read-only` |
 | `--no-verify-peer` | no | apagado | Omite la comprobación del socket. | `--no-verify-peer` |
-| `--decoders ruta` | no | `~/.inspector/decoders.json` | Archivo de recetas para descifrar respuestas (ver [`docs/mcp-app-inspector.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/mcp-app-inspector.md)). | `--decoders ./decoders.json` |
+| `--decoders ruta` | no | `~/.inspector/decoders.json` | Archivo de recetas para descifrar respuestas (ver [`mcp/index.md`](../mcp/index.md)). | `--decoders ./decoders.json` |
 
 ### Ejemplos
 

@@ -166,7 +166,7 @@ With `hw:true`: the breakpoint is per thread (new threads are rescanned every ~2
 - For the execution order of ~6 functions: `hw:true` hooks on each entry, and sort the events by `ts`.
 - Hooks stay installed when the PC disconnects; remove them with `clear`.
 - Related: [memoria-nativa.md](memoria-nativa.md) (`inspector_modules`, `inspector_native_find`), [hwbp.md](hwbp.md), [traza-y-estado.md](traza-y-estado.md).
-- Full manual: [docs/hooks-nativos.md](https://github.com/lordmacu/app-inspector/blob/main/docs/hooks-nativos.md).
+- Full manual: [mcp/hooks-nativos.md](hooks-nativos.md).
 
 ## `inspector_native_trace_value` — Trace who reads/writes a value in memory
 

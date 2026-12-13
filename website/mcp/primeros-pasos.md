@@ -61,7 +61,7 @@ Obtienes `primerPaso`, `herramientas` e `index`.
 
 - El tema `estado` no es el estado en vivo de la app: es la situación actual del Inspector (dispositivo, solo lectura, panel, apps y permisos). El estado en vivo de la app es el tema `estado-en-vivo` y la herramienta [inspector_state](traza-y-estado.md).
 - Los temas largos llegan recortados con la lista `sections`: pide una con `section`.
-- La mayoría de los temas se leen de los manuales del repo (`docs/`); el tema `herramientas` se genera del código.
+- La mayoría de los temas se leen de los manuales del repo (`tools/inspector-cli/help/`); el tema `herramientas` se genera del código.
 
 ---
 

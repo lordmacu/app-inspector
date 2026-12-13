@@ -81,7 +81,7 @@ class TextFormatTest {
         assertEquals("[prefs] put k\\n2=v\\u0001\\t", line)
     }
 
-    // Copia (docs/protocol.md): u8 1, u8 banderas, str paso, u16 hijoRaíz, value raíz, u16 nNodos, nodos.
+    // Copia (https://lordmacu.github.io/app-inspector/guias/protocolo/): u8 1, u8 banderas, str paso, u16 hijoRaíz, value raíz, u16 nNodos, nodos.
     private fun u16(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte())
     private fun u32(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte())
     private fun str(t: String) = t.toByteArray().let { u32(it.size) + it }

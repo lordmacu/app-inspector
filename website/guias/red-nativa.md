@@ -55,7 +55,7 @@ tools/ctl.ps1 app-launch com.example.app --native-tls --memcap libejemplo.so
 
 **Cómo leer:** `events <pkg> live --category memcap` para los buffers en claro, `find-value` para ver dónde salió un valor, y `inspector_export_postman {source:"memcap"}` para emparejar request y response.
 
-- Manual completo: [memcap](https://github.com/lordmacu/app-inspector/blob/main/docs/manual-memcap.md).
+- Manual completo: [memcap](red-nativa.md).
 - Receta: [Cripto en memoria](../recetas/cripto-en-memoria.md).
 
 ### C. Go / gomobile
@@ -101,4 +101,4 @@ tools/ctl.ps1 app-launch com.example.app --native-tls --memcap libejemplo.so
 
 - [Red (MCP)](../mcp/red.md) · [Hooks nativos](../mcp/hooks-nativos.md)
 - [Captura TLS nativo](../recetas/captura-tls-nativo.md) · [Cripto en memoria](../recetas/cripto-en-memoria.md) · [Cuando la red va por Go](../recetas/red-por-go.md)
-- [Captura TLS nativa (manual)](https://github.com/lordmacu/app-inspector/blob/main/docs/captura-tls-nativa.md) · [Red nativa BoringSSL/Go (manual)](https://github.com/lordmacu/app-inspector/blob/main/docs/manual-red-nativa-boringssl-go.md)
+- [Captura TLS nativa (manual)](../recetas/captura-tls-nativo.md) · [Red nativa BoringSSL/Go (manual)](red-nativa.md)

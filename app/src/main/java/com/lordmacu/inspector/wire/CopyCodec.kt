@@ -5,7 +5,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Copia de un objeto tomada por un gancho `capture` (contenido de un BYTES del HOOK, docs/protocol.md).
+ * Copia de un objeto tomada por un gancho `capture` (contenido de un BYTES del HOOK, https://lordmacu.github.io/app-inspector/guias/protocolo/).
  * [flags]: 1 tiempo, 2 bytes, 4 nodos, 8 campos/elementos, 16 error JNI (algo se recortó). [rootNode] null = raíz no copiada.
  */
 data class ObjCopy(

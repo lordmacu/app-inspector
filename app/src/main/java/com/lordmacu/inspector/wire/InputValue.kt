@@ -4,7 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Valor de entrada (`ivalue`, docs/protocol.md): sus `kind` son un espacio propio, no los tags de `HOOK`. */
+/** Valor de entrada (`ivalue`, https://lordmacu.github.io/app-inspector/guias/protocolo/): sus `kind` son un espacio propio, no los tags de `HOOK`. */
 sealed interface InputValue {
     data object Null : InputValue
     data class I(val v: Int) : InputValue
