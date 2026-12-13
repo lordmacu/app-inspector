@@ -132,6 +132,33 @@ Now repeat step 4 with other arguments. When you're done, `inspector_pin {"pkg":
 
 **When it's enough and when it isn't.** The live oracle is enough if you can keep the device connected and the app alive (automation, testing, a service that signs on demand). It doesn't work if you need to sign **without a device**: there you have to reproduce the crypto outside, and the oracle becomes your verifier (compare your implementation against it). To recover the key and the algorithm, see [Recover an HMAC key](recuperar-clave-hmac.md). Practical limitations: the method runs on the app's thread (`onMain` if it requires it), and with the app in the background or frozen it can hang.
 
+## The oracle as a service: HTTP endpoint and verifier
+If you're going to sign from a script (a Python PoC that reproduces the protocol, say), you don't need to reimplement the crypto: ask the oracle for the signatures over HTTP. `inspector_panel` starts a server on `127.0.0.1` that exposes every MCP tool at `POST /api/tool/<tool>`; `inspector_call` is thus a sign-on-demand service.
+
+Ask Claude:
+> "Open the panel."
+
+It returns the URL (`http://127.0.0.1:<port>`). From your script, POST to `inspector_call` with two required headers —`Host` and `x-inspector: 1`, the panel's guard rejects anything else— and the same body as the tool:
+
+```python
+import requests
+PORT = 8731  # the one inspector_panel gave
+r = requests.post(f"http://127.0.0.1:{PORT}/api/tool/inspector_call",
+    headers={"Host": f"127.0.0.1:{PORT}", "x-inspector": "1"},
+    json={"pkg": "com.example", "method": "com.example.Signer.sign",
+          "args": ["what-I-want-to-sign"], "on": "#1"})
+print(r.json()["value"])   # the signature, computed by the app
+```
+The panel must be open and *Allow call* turned on; the endpoint only listens on `127.0.0.1`.
+
+**As a verifier.** Once you've reproduced the crypto off-device, the oracle becomes your regression test: for each input, compare byte for byte what your implementation returns against what the endpoint answers. If they all match, your repro is correct; the first `mismatch` tells you exactly which input breaks it. (For standard HMAC/digest signatures, `inspector_capture ops` already recomputes and marks `recomputed: match|mismatch` without you supplying the formula.)
+
+## Finding the signer and its inputs
+Before calling the oracle you need to know **which** method signs and **with what**. Two steps, both read-only:
+
+- **Who signs.** Capture a real request (network), copy the signature bytes (the `X-Sign`) and pass them to `inspector_find_value {text:"<signature>", where:"all"}`: it tells you in which method, capture or trace that value appeared — i.e. who produced it. `inspector_capture diff`/`ops` also test hash/HMAC hypotheses over that method's arguments.
+- **With what.** `inspector_capture {method, stack:true}` shows the callers, and `inspector_state watch` on the fields the method reads reveals its inputs (key, clock, nonce). That tells you whether `onNew` will work (stateless signer) or whether you need the live instance, and what data a device-less repro would have to supply.
+
 ## Tips
 - Validate the oracle against a captured real signature before trusting it.
 - If there are several instances, try each handle; compare `fields` with `inspector_object` to pick the configured one.

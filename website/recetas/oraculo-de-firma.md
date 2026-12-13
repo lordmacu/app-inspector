@@ -132,6 +132,33 @@ Ahora repite el paso 4 con otros argumentos. Al terminar, `inspector_pin {"pkg":
 
 **Cuándo basta y cuándo no.** El oráculo en vivo basta si puedes tener el dispositivo conectado y la app viva (automatización, pruebas, un servicio que firma bajo demanda). No sirve si necesitas firmar **sin dispositivo**: ahí hay que reproducir la cripto fuera, y el oráculo se convierte en tu verificador (compara tu implementación contra él). Para recuperar la clave y el algoritmo, mira [Recuperar una clave HMAC](recuperar-clave-hmac.md). Limitaciones prácticas: el método corre en el hilo de la app (`onMain` si lo exige), y con la app en segundo plano o congelada puede colgarse.
 
+## El oráculo como servicio: endpoint HTTP y verificador
+Si vas a firmar desde un script (un PoC en Python que reproduce el protocolo, por ejemplo), no hace falta reimplementar la cripto: pídele las firmas al oráculo por HTTP. `inspector_panel` levanta un servidor en `127.0.0.1` que expone cada herramienta del MCP en `POST /api/tool/<herramienta>`; `inspector_call` es, así, un firmador bajo demanda.
+
+Le pedimos a Claude:
+> «Abre el panel.»
+
+Devuelve la URL (`http://127.0.0.1:<puerto>`). Desde tu script, POST a `inspector_call` con dos cabeceras obligatorias —`Host` y `x-inspector: 1`, el guardia del panel rechaza lo demás— y el mismo cuerpo que la tool:
+
+```python
+import requests
+PORT = 8731  # el que dio inspector_panel
+r = requests.post(f"http://127.0.0.1:{PORT}/api/tool/inspector_call",
+    headers={"Host": f"127.0.0.1:{PORT}", "x-inspector": "1"},
+    json={"pkg": "com.ejemplo", "method": "com.ejemplo.Firmador.firmar",
+          "args": ["lo-que-quiero-firmar"], "on": "#1"})
+print(r.json()["value"])   # la firma, calculada por la app
+```
+El panel debe estar abierto y «Permitir llamar» encendido; el endpoint solo escucha en `127.0.0.1`.
+
+**Como verificador.** Cuando ya reprodujiste la cripto fuera del dispositivo, el oráculo pasa a ser tu test de regresión: para cada entrada, compara byte a byte lo que devuelve tu implementación con lo que responde el endpoint. Si todas casan, tu repro es correcto; el primer `mismatch` te dice exactamente qué entrada rompe. (Para firmas con HMAC/digest estándar, `inspector_capture ops` ya recomputa y marca `recomputed: match|mismatch` sin que pongas tu fórmula.)
+
+## Encontrar al firmador y sus entradas
+Antes de llamar al oráculo hay que saber **qué** método firma y **con qué**. Dos pasos, ambos solo-lectura:
+
+- **Quién firma.** Captura una petición real (red), copia los bytes de la firma (el `X-Sign`) y pásalos a `inspector_find_value {text:"<firma>", where:"all"}`: te dice en qué método, captura o traza apareció ese valor, es decir, quién lo produjo. `inspector_capture diff`/`ops` además prueban hipótesis de hash/HMAC sobre los argumentos de ese método.
+- **Con qué firma.** `inspector_capture {method, stack:true}` muestra los llamadores, y `inspector_state watch` sobre los campos que lee el método revela sus entradas (clave, reloj, nonce). Eso te dice si `onNew` servirá (firmador sin estado) o si necesitas la instancia viva, y qué datos tendría que aportar un repro sin dispositivo.
+
 ## Consejos
 - Valida el oráculo contra una firma real capturada antes de fiarte de él.
 - Si hay varias instancias, prueba con cada handle; compara `fields` con `inspector_object` para elegir la configurada.
