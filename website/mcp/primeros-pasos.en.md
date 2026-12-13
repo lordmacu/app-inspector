@@ -199,7 +199,7 @@ If the app was open, the response carries `relaunch:true`: relaunch it with [ins
 
 ### Notes and limits
 
-- The change applies instantly and is recorded in the intervention log with origin PC.
+- The setting changes instantly (no confirmation on the phone) and is recorded in the intervention log with origin PC. But if the app is already live and was launched **without** that permission, the response carries `relaunch: true`: you must relaunch it with `inspector_launch` for it to take effect (the call fails asking for it otherwise).
 - The app must be enabled before allowing calls.
 - [inspector_get](heap-java.md), [inspector_methods](heap-java.md), [inspector_state](traza-y-estado.md) and [inspector_capture](capturas.md) only observe and don't require these gates. [inspector_undo_all](#inspector_undo_all-undo-everything) works even if *Allow intervene* is off.
 - With `--read-only` the tool doesn't exist.

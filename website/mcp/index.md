@@ -24,7 +24,7 @@ Cada app tiene tres puertas, **apagadas por defecto**:
 | **Permitir llamar** | Ejecutar métodos de la app (`inspector_call`, `inspector_webview` `enable`). | `inspector_permission` con `permission: "call"`. |
 | **Permitir intervenir** | Cambiar su comportamiento: puntos de parada, reglas, hooks nativos, toques, deslizamientos y texto. | `inspector_permission` con `permission: "intervene"`. |
 
-`inspector_permission` las enciende o apaga al instante, sin confirmar en el teléfono, y el cambio queda en el log de intervenciones. Detalle en [primeros pasos](primeros-pasos.md). Sin el permiso necesario, la herramienta responde con error (`isError`).
+`inspector_permission` cambia el ajuste al instante, sin confirmar en el teléfono, y queda en el log de intervenciones; si la app ya está viva y se lanzó sin ese permiso, la respuesta trae `relaunch: true` y hay que relanzarla para que surta efecto. Detalle en [primeros pasos](primeros-pasos.md). Sin el permiso necesario, la herramienta responde con error (`isError`).
 
 ### Modo `--read-only`
 

@@ -24,7 +24,7 @@ Each app has three gates, **off by default**:
 | **Allow call** («Permitir llamar» in the app) | Running the app's methods (`inspector_call`, `inspector_webview` `enable`). | `inspector_permission` with `permission: "call"`. |
 | **Allow intervene** («Permitir intervenir» in the app) | Changing its behavior: breakpoints, rules, native hooks, taps, swipes and text. | `inspector_permission` with `permission: "intervene"`. |
 
-`inspector_permission` turns them on or off instantly, with no confirmation on the phone, and the change is recorded in the intervention log. Details in [getting started](primeros-pasos.md). Without the required permission, the tool responds with an error (`isError`).
+`inspector_permission` changes the setting instantly, with no confirmation on the phone, and it is recorded in the intervention log; if the app is already live and was launched without that permission, the response carries `relaunch: true` and you must relaunch it for the change to take effect. Details in [getting started](primeros-pasos.md). Without the required permission, the tool responds with an error (`isError`).
 
 ### `--read-only` mode
 

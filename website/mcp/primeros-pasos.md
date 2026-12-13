@@ -199,7 +199,7 @@ Si la app estaba abierta, la respuesta trae `relaunch:true`: relánzala con [ins
 
 ### Notas y límites
 
-- El cambio se aplica al instante y queda en el log de intervenciones con origen PC.
+- El ajuste cambia al instante (sin confirmar en el teléfono) y queda en el log de intervenciones con origen PC. Pero si la app ya está viva y se lanzó **sin** ese permiso, la respuesta trae `relaunch: true`: hay que relanzarla con `inspector_launch` para que surta efecto (la llamada fallará pidiéndolo si no).
 - La app debe estar habilitada antes de permitir llamar.
 - [inspector_get](heap-java.md), [inspector_methods](heap-java.md), [inspector_state](traza-y-estado.md) e [inspector_capture](capturas.md) solo observan y no exigen estas puertas. [inspector_undo_all](#inspector_undo_all-deshacer-todo) funciona aunque «Permitir intervenir» esté apagado.
 - Con `--read-only` la herramienta no existe.
