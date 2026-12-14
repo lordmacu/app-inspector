@@ -69,7 +69,10 @@ bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out);
 // Vacio = x0..x7 sin deref.
 // false (con el motivo en `err`) si un registro no es x0..x7, un deref pasa de 8192, o la sintaxis no cuadra.
 // `maxReg` = mayor registro admitido (kNhookMaxReg = x0..x7; kNhookMaxRegHw acepta xN hasta 30, sp y pc: lo usan inline y hw).
-bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err, uint8_t maxReg = kNhookMaxReg);
+// `maxEvents` (si no es null): recoge un token de opcion `max=N` (decimal, 1..1M) que sube el presupuesto y el ritmo de ESE
+// hook (el resto de tokens son registros). 0 = no se pidio -> el llamador usa el tope por defecto.
+bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err, uint8_t maxReg = kNhookMaxReg,
+                   uint32_t* maxEvents = nullptr);
 
 // Texto del volcado de un evento ("x0=0x.. x1=0x..=[hex] x2=0x..=[?]"), siempre <= kDumpCap. `regVal(reg, v)` da el valor
 // del registro (false = saltarlo); `readMem(addr, out, n)` tiene la firma de safeRead (devuelve cuantos bytes leyo).

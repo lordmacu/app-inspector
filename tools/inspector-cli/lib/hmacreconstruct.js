@@ -46,44 +46,57 @@ export function reconstructHmacSha256(events) {
     });
   });
 
+  // Un mismo dig (x0) lo REUSA Go entre operaciones (reaprovecha el contexto tras el GC): agrupar SOLO por x0 mezcla bloques
+  // de HMAC distintos que cayeron en la misma direccion (p. ej. una firma de fondo muy frecuente contamina la que buscas).
+  // Los bloques de UN hash van a microsegundos; una op que reuso el dig esta a >= ms. Partimos las llamadas de cada dig en
+  // operaciones por hueco temporal (ts en ns) para no mezclarlas. Robustez clave para cripto Go bajo carga concurrente.
+  const GAP_NS = 2_000_000;  // 2 ms
   const res = [];
   for (const [, g] of groups) {
     g.calls.sort((a, b) => (a.ts - b.ts));
-    let full = Buffer.alloc(0), incomplete = false;
+    const runs = [];
+    let cur = null, prevTs = null;
     for (const c of g.calls) {
-      const blockLen = c.len - (c.len % 64);  // block procesa solo bloques completos
-      const take = Math.min(blockLen, c.bytes.length);
-      full = Buffer.concat([full, c.bytes.subarray(0, take)]);
-      if (take < blockLen) incomplete = true;  // faltaron bytes (deref capado/recortado o ilegible): no inventar
+      if (cur === null || (prevTs !== null && c.ts - prevTs > GAP_NS)) { cur = []; runs.push(cur); }
+      cur.push(c); prevTs = c.ts;
     }
-    // Padding de Sum: 0x80, ceros y los 8 bytes finales = longitud del mensaje en BITS big-endian.
-    let verifiedLen = false, messageLen = null, message = null;
-    if (!incomplete && full.length >= 64 && full.length % 64 === 0) {
-      const bitLen = full.readBigUInt64BE(full.length - 8);
-      if (bitLen % 8n === 0n) {
-        const ml = Number(bitLen / 8n);
-        if (ml >= 0 && ml < full.length - 8 && full[ml] === 0x80) {
-          let zeros = true;
-          for (let k = ml + 1; k < full.length - 8; k++) if (full[k] !== 0) { zeros = false; break; }
-          if (zeros) { verifiedLen = true; messageLen = ml; message = full.subarray(0, ml); }
+    for (const calls of runs) {
+      let full = Buffer.alloc(0), incomplete = false;
+      for (const c of calls) {
+        const blockLen = c.len - (c.len % 64);  // block procesa solo bloques completos
+        const take = Math.min(blockLen, c.bytes.length);
+        full = Buffer.concat([full, c.bytes.subarray(0, take)]);
+        if (take < blockLen) incomplete = true;  // faltaron bytes (deref capado/recortado o ilegible): no inventar
+      }
+      // Padding de Sum: 0x80, ceros y los 8 bytes finales = longitud del mensaje en BITS big-endian.
+      let verifiedLen = false, messageLen = null, message = null;
+      if (!incomplete && full.length >= 64 && full.length % 64 === 0) {
+        const bitLen = full.readBigUInt64BE(full.length - 8);
+        if (bitLen % 8n === 0n) {
+          const ml = Number(bitLen / 8n);
+          if (ml >= 0 && ml < full.length - 8 && full[ml] === 0x80) {
+            let zeros = true;
+            for (let k = ml + 1; k < full.length - 8; k++) if (full[k] !== 0) { zeros = false; break; }
+            if (zeros) { verifiedLen = true; messageLen = ml; message = full.subarray(0, ml); }
+          }
         }
       }
+      const body = verifiedLen ? message : full;  // sin verificar: los bytes en crudo, marcados como no fiables
+      const fullHex = body.toString('hex');
+      res.push({
+        dig: g.dig,
+        full,
+        firstBlock: full.length >= 64 ? full.subarray(0, 64) : null,
+        out: {
+          dig: '0x' + g.dig.toString(16),
+          messageHex: fullHex.length > MSG_HEX_CAP ? fullHex.slice(0, MSG_HEX_CAP) : fullHex,  // capado: compact no lo recorta en silencio
+          messageHexTruncated: fullHex.length > MSG_HEX_CAP,
+          messageLen: verifiedLen ? messageLen : null,  // sin verificar: null, nunca una longitud falsa
+          rawLen: body.length,                          // bytes efectivamente reensamblados (el largo real)
+          verifiedLen,
+        },
+      });
     }
-    const body = verifiedLen ? message : full;  // sin verificar: los bytes en crudo, marcados como no fiables
-    const fullHex = body.toString('hex');
-    res.push({
-      dig: g.dig,
-      full,
-      firstBlock: full.length >= 64 ? full.subarray(0, 64) : null,
-      out: {
-        dig: '0x' + g.dig.toString(16),
-        messageHex: fullHex.length > MSG_HEX_CAP ? fullHex.slice(0, MSG_HEX_CAP) : fullHex,  // capado: compact no lo recorta en silencio
-        messageHexTruncated: fullHex.length > MSG_HEX_CAP,
-        messageLen: verifiedLen ? messageLen : null,  // sin verificar: null, nunca una longitud falsa
-        rawLen: body.length,                          // bytes efectivamente reensamblados (el largo real)
-        verifiedLen,
-      },
-    });
   }
 
   const digests = res.map((r) => r.out);

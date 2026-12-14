@@ -111,6 +111,23 @@ TEST_CASE("nhookBudgetSpent: agota el presupuesto del gancho nativo una sola vez
   CHECK_FALSE(nhookBudgetSpent(kNhookMaxEvents + 5, kNhookMaxEvents, off));  // ya apagado: no se repite
 }
 
+TEST_CASE("nhookLimits: por defecto los topes bajos; max=N sube presupuesto y ritmo, acotado al cap") {
+  uint64_t budget; uint32_t perSec, burst;
+  nhookLimits(0, budget, perSec, burst);  // sin max=: defaults
+  CHECK(budget == kNhookMaxEvents);
+  CHECK(perSec == kNhookRatePerSec);
+  CHECK(burst == kNhookRateBurst);
+  nhookLimits(4096, budget, perSec, burst);  // max=4096: los tres suben
+  CHECK(budget == 4096u);
+  CHECK(perSec == 4096u);
+  CHECK(burst == 1024u);  // rafaga topada a 1024 aunque el presupuesto sea mayor
+  nhookLimits(100, budget, perSec, burst);  // presupuesto pequeno: la rafaga lo iguala
+  CHECK(burst == 100u);
+  nhookLimits(kNhookMaxEventsCap + 1000, budget, perSec, burst);  // por encima del cap: acotado
+  CHECK(budget == kNhookMaxEventsCap);
+  CHECK(perSec == kNhookMaxEventsCap);
+}
+
 TEST_CASE("nhookAdmit: como mucho maxEvents admitidos, aunque varios callbacks reserven a la vez") {
   // Simula la reserva atomica: cada 'callback' recibe un numero unico 1..40 (fetch_add); solo los <= tope emiten.
   std::atomic<uint64_t> emitted{0};

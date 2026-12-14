@@ -353,7 +353,7 @@ void readerLoop() {
 }
 
 int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& dump, uint16_t wireId, const std::string& desc,
-            std::string& err, const std::vector<uint64_t>& retAddrs = {}) {
+            std::string& err, const std::vector<uint64_t>& retAddrs = {}, uint32_t maxEvents = 0) {
   std::lock_guard<std::mutex> g(gMu);
   int slot = -1;
   for (int i = 0; i < static_cast<int>(kNhookSlots); i++) {
@@ -378,7 +378,7 @@ int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& 
   s.desc = desc;
   s.hits.store(0, std::memory_order_relaxed);
   s.dropsPending = s.lastDropNoteNs = 0;
-  if (!watch) s.gate.reset(kNhookRatePerSec, kNhookRateBurst);  // cubeta llena; re-arm rápido no arrastra deuda (como inline)
+  if (!watch) { uint64_t b; uint32_t ps, bu; nhookLimits(maxEvents, b, ps, bu); s.gate.reset(ps, bu); }  // cubeta llena; re-arm rápido no arrastra deuda (como inline)
   s.threads.clear();
   s.failed.clear();
   int ok = 0, lastErr = 0;
@@ -411,15 +411,16 @@ int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& 
 
 }  // namespace
 
-int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, const std::string& desc, std::string& err) {
-  return setSlot(addr, false, 4, dump, wireId, desc, err);
+int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, const std::string& desc, std::string& err,
+              uint32_t maxEvents) {
+  return setSlot(addr, false, 4, dump, wireId, desc, err, {}, maxEvents);
 }
 
 int hwHookSetReturn(uint64_t entryAddr, const std::vector<uint64_t>& retAddrs, const std::vector<DumpReg>& dump,
-                    uint16_t wireId, const std::string& desc, std::string& err) {
+                    uint16_t wireId, const std::string& desc, std::string& err, uint32_t maxEvents) {
   if (retAddrs.empty()) { err = "captura-en-retorno sin ningún RET"; return -1; }
   if (retAddrs.size() > kMaxRetHooks) { err = std::to_string(retAddrs.size()) + " RET + entrada > banco de breakpoints (máx " + std::to_string(kMaxRetHooks) + " RET); engancha un RET concreto por 0xADDR"; return -1; }  // el llamador ya lo valida
-  return setSlot(entryAddr, false, 4, dump, wireId, desc, err, retAddrs);
+  return setSlot(entryAddr, false, 4, dump, wireId, desc, err, retAddrs, maxEvents);
 }
 
 int hwWatchSet(uint64_t addr, uint8_t len, uint16_t wireId, const std::string& desc, std::string& err) {

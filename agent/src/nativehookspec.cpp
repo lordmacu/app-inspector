@@ -106,18 +106,29 @@ bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out) {
   return true;
 }
 
-bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err, uint8_t maxReg) {
+bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err, uint8_t maxReg, uint32_t* maxEvents) {
   out.clear();
   err.clear();
+  if (maxEvents) *maxEvents = 0;
   if (s.empty()) {  // sin --dump: todos los registros de argumentos, sin deref
     for (uint8_t r = 0; r <= kNhookMaxReg; r++) out.push_back({r, {}, 0});
     return true;
   }
+  bool onlyOpts = true;  // si solo vinieron opciones (max=N) sin registros, se rellena x0..x7 al final
   size_t pos = 0;
   while (pos <= s.size()) {
     size_t comma = s.find(',', pos);
     std::string_view tok = s.substr(pos, (comma == std::string_view::npos ? s.size() : comma) - pos);
     pos = (comma == std::string_view::npos ? s.size() : comma) + 1;
+    if (tok.size() > 4 && tok.substr(0, 4) == "max=") {  // opcion: presupuesto/ritmo de ESTE hook (no es un registro)
+      uint64_t v = 0;
+      for (char c : tok.substr(4)) { if (c < '0' || c > '9') { err = "max= necesita un numero (max=4096)"; return false; } v = v * 10 + (c - '0'); if (v > 0xFFFFFFFFull) v = 0xFFFFFFFFull; }  // nhookLimits acota al cap real
+      if (v == 0) { err = "max= necesita un numero > 0"; return false; }
+      if (maxEvents) *maxEvents = static_cast<uint32_t>(v);
+      if (comma == std::string_view::npos) break;
+      continue;
+    }
+    onlyOpts = false;
     if (tok == "ret") {  // token de captura-en-retorno (solo hw; el gating "pide hw" es del llamador)
       if (maxReg <= kNhookMaxReg) { err = "el token `ret` (captura-en-retorno) solo vale con hw"; return false; }
       out.push_back({kNhookRetReg, {}, 0});
@@ -193,6 +204,7 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
     if (out.size() > 32) { err = "demasiados registros"; return false; }
     if (comma == std::string_view::npos) break;
   }
+  if (onlyOpts) for (uint8_t r = 0; r <= kNhookMaxReg; r++) out.push_back({r, {}, 0});  // solo `max=N`: registros por defecto
   return true;
 }
 

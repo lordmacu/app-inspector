@@ -101,6 +101,24 @@ test('reconstruct: concatena varias llamadas en orden de ts', () => {
   assert.equal(digests[0].messageHex, msg.toString('hex'));
 });
 
+test('reconstruct: un mismo dig reusado en dos ops se parte por hueco temporal (y cada op concatena sus bloques)', () => {
+  // Go reusa el mismo contexto (dig x0) entre operaciones. Sin partir por tiempo, los bloques de dos mensajes distintos
+  // caidos en la misma direccion se concatenarian en uno corrupto. ts en ns: < 2 ms = misma op; >= 2 ms = op nueva.
+  const dig = 0x5000n;
+  const mA = crypto.randomBytes(200), mB = Buffer.from('otro mensaje de otra operacion');
+  const pA = pad(mA);  // 256 B, se parte en dos llamadas DENTRO de la op (gap 500 ns)
+  const events = [
+    ev(dig, 0x9000n, 128, pA.subarray(0, 128), 1_000),
+    ev(dig, 0x9000n, pA.length - 128, pA.subarray(128), 1_500),   // misma op A: concatena
+    ev(dig, 0x9000n, pad(mB).length, pad(mB), 10_000_000),        // 10 ms despues: op B
+  ];
+  const { digests } = reconstructHmacSha256(events);
+  assert.equal(digests.length, 2);                               // dos ops, no un blob mezclado
+  assert.equal(digests[0].messageHex, mA.toString('hex'));       // op A completa pese a venir en dos llamadas
+  assert.equal(digests[1].messageHex, mB.toString('hex'));
+  assert.ok(digests[0].verifiedLen && digests[1].verifiedLen);
+});
+
 test('reconstruct: recupera la clave HMAC-SHA256 y cruza ipad/opad', () => {
   const key = Buffer.from('clave-secreta-de-firma');
   const msg = Buffer.from('payload a firmar');

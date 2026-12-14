@@ -1116,7 +1116,10 @@ bool captureActive() { return !threadExiting() && gCapture.load(std::memory_orde
 // acotado del emisor, asi no se pierde el preface de las conexiones abiertas antes de que el Inspector se conecte.
 bool nativeTlsActive() { return (gOpt.nativeTls || !gOpt.memCapModule.empty()) && !threadExiting() && active(); }
 bool nativeHookActive() {
-  if (tBusy || threadExiting() || !active() || nativeHookInstalled() == 0) return false;  // tBusy: el hilo arma su propio frame
+  // tBusy: el hilo arma su propio frame. EXCEPCION I6: durante el tramo JNI observado de un CALL (tInCall && tObserve) SÍ
+  // emitimos los ganchos nativos, para capturar la cripto nativa que ejecuta el propio método llamado (p. ej. el HMAC del
+  // X-Sign del oráculo), aislada a esa llamada. Las guardas finas (hookFrameBusy, tInHit) siguen evitando la reentrada.
+  if ((tBusy && !(tInCall && tObserve)) || threadExiting() || !active() || nativeHookInstalled() == 0) return false;
   // Un memcpy enganchado dentro de emitHook: reentrar reescribiria tHookFrame a medio armar. Disparo perdido, contado.
   if (hookFrameBusy()) { countDropped(Channel::Hooks, DropWhy::Busy); return false; }
   return true;

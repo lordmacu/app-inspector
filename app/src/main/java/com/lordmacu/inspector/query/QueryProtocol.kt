@@ -116,6 +116,7 @@ sealed interface QueryRequest {
 
     object Apps : QueryRequest
     data class AllowCall(val pkg: String, val on: Boolean) : QueryRequest
+    data class SetEnabled(val pkg: String, val on: Boolean) : QueryRequest
 
     // ---- Intervenir (fase 7): textos ya decodificados (%XX); los ids de punto/regla van en 1..65535 (65472+ = bp pre-armados) ----
     sealed interface IvQuery : QueryRequest
@@ -836,7 +837,7 @@ object QueryProtocol {
     }
 
     /** Comandos con tope de línea de [MAX_LINE]; los demás siguen en [MAX_LINE_LEGACY] (el servidor corta sin responder). */
-    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "net-pin", "net-capture-rule", "get", "methods", "call", "state", "state-history", "state-search", "state-value", "prefs", "read-file", "sqlite", "ui-input")
+    internal val NEW_COMMANDS = setOf("apps", "allow-call", "enable", "trace", "events", "net", "net-get", "net-pin", "net-capture-rule", "get", "methods", "call", "state", "state-history", "state-search", "state-value", "prefs", "read-file", "sqlite", "ui-input")
 
     private val STATE_ID = Regex("^[A-Za-z0-9._$%+@-]{1,300}$")  // `@` para los ids de retorno (Clase.método@return)
 
@@ -956,6 +957,7 @@ object QueryProtocol {
                 if (v == null || n == null || n <= 0 || n > MAX_MAPPING_BYTES) null else QueryRequest.MappingPut(pkg, v, n)
             }
             p[0] == "allow-call" && p.size == 3 && (p[2] == "on" || p[2] == "off") -> QueryRequest.AllowCall(pkg, p[2] == "on")
+            p[0] == "enable" && p.size == 3 && (p[2] == "on" || p[2] == "off") -> QueryRequest.SetEnabled(pkg, p[2] == "on")
             p[0] == "sessions" && p.size == 2 -> QueryRequest.Sessions(pkg)
             p[0] == "anaperf" && p.size == 2 -> QueryRequest.AnalysisPerf(pkg)
             p[0] == "bp" -> parseBp(pkg, p)

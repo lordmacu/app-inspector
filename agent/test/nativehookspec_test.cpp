@@ -71,6 +71,28 @@ TEST_CASE("parseDumpSpec: token `ret` (captura-en-retorno) solo con hw (maxReg a
   CHECK(err.find("ret") != std::string::npos);
 }
 
+TEST_CASE("parseDumpSpec: opcion `max=N` (presupuesto/ritmo a medida) convive con los registros") {
+  std::vector<DumpReg> out;
+  std::string err;
+  uint32_t me = 999;
+  CHECK(parseDumpSpec("max=4096,x0,x1:8192,x2", out, err, kNhookMaxRegHw, &me));  // token de opcion + registros
+  CHECK(me == 4096u);
+  REQUIRE(out.size() == 3);  // max= no cuenta como registro
+  CHECK(out[0].reg == 0);
+  CHECK(out[1].reg == 1);
+  CHECK(out[1].bytes == 8192);
+  CHECK(out[2].reg == 2);
+  me = 0;
+  CHECK(parseDumpSpec("max=100", out, err, kNhookMaxRegHw, &me));  // solo la opcion: registros por defecto x0..x7
+  CHECK(me == 100u);
+  CHECK(out.size() == static_cast<size_t>(kNhookMaxReg) + 1);
+  me = 0;
+  CHECK(parseDumpSpec("x0,x1", out, err, kNhookMaxRegHw, &me));  // sin max=: queda en 0 (el llamador usa el defecto)
+  CHECK(me == 0u);
+  CHECK_FALSE(parseDumpSpec("max=0,x0", out, err, kNhookMaxRegHw, &me));   // 0 no vale
+  CHECK_FALSE(parseDumpSpec("max=abc,x0", out, err, kNhookMaxRegHw, &me));  // no numerico
+}
+
 TEST_CASE("parseLoc: patrón, absoluta, módulo+offset") {
   NhookLoc p = parseLoc("deadbeef");
   CHECK(p.ok);

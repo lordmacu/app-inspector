@@ -55,6 +55,7 @@ struct Slot {
   // Freno propio del gancho nativo (decision b: capAutoOff es solo para capturas Java capp.): ritmo + presupuesto de eventos.
   std::atomic<uint64_t> emitted{0};  // eventos ya emitidos de este armado
   std::atomic<bool> emitOff{false};  // presupuesto agotado: sigue instalado pero no emite
+  uint32_t maxEvents = 0;  // `max=N` del --dump: presupuesto/ritmo a medida (0 = topes por defecto). Bajo gMu al armar.
   TokenBucket gate;
 };
 
@@ -89,10 +90,11 @@ void emitHit(Slot& s, const DobbyRegisterContext* ctx) {
     // Reserva atomica del slot de presupuesto: con varios callbacks a la vez, cada uno recibe un `em` unico, asi que nunca
     // se pasa del tope aunque todos crucen el load de emitOff de arriba antes de que el 32º lo marque.
     uint64_t em = s.emitted.fetch_add(1, std::memory_order_acq_rel) + 1;
-    if (nhookBudgetSpent(em, kNhookMaxEvents, s.emitOff))
+    uint64_t budget; uint32_t perSec, burst; nhookLimits(s.maxEvents, budget, perSec, burst);
+    if (nhookBudgetSpent(em, budget, s.emitOff))
       LOGI("nhook#%u: presupuesto de %llu eventos agotado, deja de emitir (sigue instalado)",
-           static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), static_cast<unsigned long long>(kNhookMaxEvents));
-    if (!nhookAdmit(em, kNhookMaxEvents)) return;  // por carrera em puede pasar del tope: ese callback NO emite
+           static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), static_cast<unsigned long long>(budget));
+    if (!nhookAdmit(em, budget)) return;  // por carrera em puede pasar del tope: ese callback NO emite
     const uintptr_t pc = reinterpret_cast<uintptr_t>(s.addr);
     std::string dump = formatDump(
         s.dump, [&](uint8_t r, uint64_t& v) { v = ctxReg(ctx, r, pc); return true; }, selfReadSome);
@@ -356,7 +358,7 @@ struct ArmResult {
 // Arma UNA direccion ya resuelta y ejecutable. Asume gMu tomado. `benignDup`: una direccion ya enganchada se cuenta como
 // hecha (no error), para que allModules pueda re-armar idempotente en los reintentos del pre-armado.
 ArmResult armAddrLocked(uint64_t addr, const std::vector<DumpReg>& dump, const std::string& dumpSpec, bool hw,
-                        const std::string& desc, bool benignDup) {
+                        const std::string& desc, bool benignDup, uint32_t maxEvents = 0) {
   auto fail = [](uint8_t st, std::string msg, uint32_t a = 0) { return ArmResult{st, a, std::move(msg), false}; };
   char addrHex[20];
   std::snprintf(addrHex, sizeof addrHex, "0x%llx", static_cast<unsigned long long>(addr));
@@ -373,6 +375,7 @@ ArmResult armAddrLocked(uint64_t addr, const std::vector<DumpReg>& dump, const s
   s.wireId = nhookWireId(static_cast<size_t>(slot), ++s.arms);
   s.dump = dump;  // copia: cada direccion tiene su propia ranura con el mismo spec
   s.dumpSpec = dumpSpec;
+  s.maxEvents = maxEvents;  // presupuesto/ritmo a medida; lo leen emitHit y los gate.reset (inline aqui, hw en nativehookhw)
   s.desc = desc;
   bool retCap = false;
   for (const DumpReg& d : dump) if (d.reg == kNhookRetReg) { retCap = true; break; }
@@ -392,9 +395,9 @@ ArmResult armAddrLocked(uint64_t addr, const std::vector<DumpReg>& dump, const s
                            "sea el cuerpo de la función, no un stub)");
       std::vector<uint64_t> retAddrs;
       for (size_t o : rets) retAddrs.push_back(addr + o);
-      hs = hwHookSetReturn(addr, retAddrs, s.dump, s.wireId, s.desc, herr);
+      hs = hwHookSetReturn(addr, retAddrs, s.dump, s.wireId, s.desc, herr, s.maxEvents);
     } else {
-      hs = hwHookSet(addr, s.dump, s.wireId, s.desc, herr);
+      hs = hwHookSet(addr, s.dump, s.wireId, s.desc, herr, s.maxEvents);
     }
     if (hs < 0) return fail(2, herr);
     s.kind = SlotKind::Hw;
@@ -409,7 +412,7 @@ ArmResult armAddrLocked(uint64_t addr, const std::vector<DumpReg>& dump, const s
   s.hits.store(0, std::memory_order_relaxed);
   s.emitted.store(0, std::memory_order_relaxed);  // freno propio de este armado: presupuesto y ritmo desde cero
   s.emitOff.store(false, std::memory_order_relaxed);
-  s.gate.reset(kNhookRatePerSec, kNhookRateBurst);  // cubeta llena: un re-arm rápido no arrastra deuda del anterior
+  { uint64_t b; uint32_t ps, bu; nhookLimits(s.maxEvents, b, ps, bu); s.gate.reset(ps, bu); }  // cubeta llena: un re-arm rápido no arrastra deuda del anterior
   // antes del hook: el primer HOOK nunca llega sin definicion; si no se registra, la ranura no se arma
   if (!registerDef(s.wireId, slot, s.desc, dumpSpec)) return fail(2, kDefFullMsg);
   s.liveAddr.store(addr, std::memory_order_release);  // antes de instalar: el pre-handler puede disparar de inmediato
@@ -433,7 +436,8 @@ ArmResult armOne(const std::string& module, const std::string& pattern, const st
   auto unloaded = [](std::string msg) { return ArmResult{3, 0, std::move(msg), true}; };
   std::vector<DumpReg> dump;
   std::string err;
-  if (!parseDumpSpec(dumpSpec, dump, err, kNhookMaxRegHw)) return fail(6, "dump inválido: " + err);
+  uint32_t maxEvents = 0;
+  if (!parseDumpSpec(dumpSpec, dump, err, kNhookMaxRegHw, &maxEvents)) return fail(6, "dump inválido: " + err);
   NhookLoc loc = parseLoc(pattern);
   if (!loc.ok) return fail(6, loc.err);
   std::string maps;  // se lee DESPUES de resolver el modulo: una lib a medio cargar no da un falso "no ejecutable"
@@ -511,7 +515,7 @@ ArmResult armOne(const std::string& module, const std::string& pattern, const st
   for (uint64_t addr : addrs) {
     std::string why = nhookAddrProblem(maps, addr, hw);  // modulo a medio mapear: aun no ejecutable -> se reintenta
     if (!why.empty()) { if (firstNotReady.empty()) firstNotReady = why; continue; }
-    ArmResult r = armAddrLocked(addr, dump, dumpSpec, hw, descOf(addr, module) + symSuffix, allModules);
+    ArmResult r = armAddrLocked(addr, dump, dumpSpec, hw, descOf(addr, module) + symSuffix, allModules, maxEvents);
     if (r.st == 0) { if (armed == 0) { firstSlot = r.a; firstMsg = r.msg; } armed++; }
     else if (!haveHard) { hardFail = r; haveHard = true; }
   }

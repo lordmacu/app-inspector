@@ -111,6 +111,19 @@ inline bool capAutoOff(const char* hookName, uint32_t omitted, CaptureCounters& 
 // la clave HMAC basta: va en el primer bloque de cada dig. Sin estado: `emitted` = eventos ya emitidos (incl. este).
 constexpr uint64_t kNhookMaxEvents = 32;        // presupuesto por ranura por defecto
 constexpr uint32_t kNhookRatePerSec = 5, kNhookRateBurst = 16;  // ritmo del gancho caliente (como las capturas de predicado)
+// Techo del presupuesto/ritmo por-hook cuando se pide `max=N` en el --dump (cripto Go con ruido concurrente, p.ej. HMAC del
+// X-Sign entre miles de firmas del SDK de stream: el dig buscado se descartaria con el tope de 32). Acota el abuso.
+constexpr uint32_t kNhookMaxEventsCap = 1u << 20;  // 1M eventos y 1M/s como maximo que puede pedir un hook
+
+// Presupuesto y ritmo efectivos de un gancho nativo: por defecto los topes bajos; con `max=N` en el --dump sube los tres
+// (el ritmo acompaña al presupuesto para no estrangular un hook con cupo alto), acotado a kNhookMaxEventsCap. Puro.
+inline void nhookLimits(uint32_t maxEvents, uint64_t& budget, uint32_t& perSec, uint32_t& burst) noexcept {
+  if (maxEvents == 0) { budget = kNhookMaxEvents; perSec = kNhookRatePerSec; burst = kNhookRateBurst; return; }
+  if (maxEvents > kNhookMaxEventsCap) maxEvents = kNhookMaxEventsCap;
+  budget = maxEvents;
+  perSec = maxEvents;
+  burst = maxEvents < 1024 ? maxEvents : 1024;
+}
 
 // true si este evento (el `emitted`-esimo, 1-based) agota el presupuesto: marca `off` una sola vez (el que gana el exchange).
 inline bool nhookBudgetSpent(uint64_t emitted, uint64_t maxEvents, std::atomic<bool>& off) noexcept {

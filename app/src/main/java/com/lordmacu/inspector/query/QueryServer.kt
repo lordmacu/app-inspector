@@ -112,6 +112,7 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 is QueryRequest.Sqlite -> QueryProtocol.ok(handlers.sqlite(req.pkg, req.db, req.query, req.max))
                 is QueryRequest.Apps -> QueryProtocol.ok(handlers.apps(ownUid))
                 is QueryRequest.AllowCall -> QueryProtocol.ok(handlers.allowCall(req.pkg, req.on, fromPc = uid != ownUid))
+                is QueryRequest.SetEnabled -> QueryProtocol.ok(handlers.setEnabled(req.pkg, req.on, fromPc = uid != ownUid))
                 is QueryRequest.AnalysisPerf -> QueryProtocol.ok(handlers.analysisPerf())
                 is QueryRequest.Invalid -> QueryProtocol.err(req.message)
                 is QueryRequest.MemoryQuery -> QueryProtocol.ok(handlers.memory(req))

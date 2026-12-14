@@ -526,6 +526,17 @@ open class QueryHandlers(
         return "{\"relaunch\":${on && live}}".toByteArray()
     }
 
+    /** Habilita/deshabilita la app en el Inspector (gate `enabled`) desde la PC, sin el toque en el teléfono. setEnabled escribe DataStore y enabled-apps.txt, así el daemon lo ve al instante. */
+    open fun setEnabled(pkg: String, on: Boolean, fromPc: Boolean = false): ByteArray {
+        val settings = com.lordmacu.inspector.store.InspectorSettings.getInstance(context)
+        // al habilitar, solo apps instaladas; al deshabilitar, basta que ya esté guardada (apagar siempre se puede)
+        val known = pkg.length <= 255 && (runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess ||
+            (!on && runBlocking { pkg in settings.enabledApps.first() }))
+        if (!known) throw QueryException("app no instalada: $pkg")
+        runBlocking { settings.setEnabled(pkg, on) }
+        return "{\"enabled\":$on}".toByteArray()
+    }
+
     /** Solo lectura, con root vía el daemon (que solo sirve apps habilitadas y solo dentro de su data dir). */
     open fun prefs(pkg: String, name: String?): ByteArray =
         com.lordmacu.inspector.daemon.DaemonClient().prefs(pkg, name).getOrElse { throw QueryException(daemonErr(it)) }.toByteArray()
