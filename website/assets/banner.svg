@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 300" width="1280" height="300" role="img" aria-labelledby="t">
+  <title id="t">App Inspector</title>
+  <defs>
+    <clipPath id="lens"><circle cx="54" cy="54" r="25"/></clipPath>
+  </defs>
+  <rect width="1280" height="300" rx="24" fill="#1E1B4B"/>
+
+  <!-- logo: lupa con la traza de profundidad de llamadas -->
+  <g transform="translate(78 66) scale(1.32)">
+    <g clip-path="url(#lens)">
+      <rect x="29" y="29" width="50" height="50" fill="#26225E"/>
+      <path d="M29 44 H79 M29 54 H79 M29 64 H79" stroke="#8B8FB8" stroke-opacity=".22" stroke-width="1.5"/>
+      <path d="M26 68 H35 V60 H42 V51 H49 V60 H54 V43 H62 V60 H68 V68 H84"
+            fill="none" stroke="#F5B14C" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>
+    </g>
+    <circle cx="54" cy="54" r="27" fill="none" stroke="#818CF8" stroke-width="7"/>
+    <path d="M75 75 L100 100" stroke="#818CF8" stroke-width="11" stroke-linecap="round"/>
+  </g>
+
+  <!-- nombre -->
+  <text x="296" y="158" fill="#F4F5FB" font-family="Segoe UI, Inter, Helvetica Neue, Helvetica, Arial, sans-serif"
+        font-size="92" font-weight="700" letter-spacing="-1.5">App Inspector</text>
+
+  <!-- la traza sigue como línea base del nombre y termina en un punto "en vivo" -->
+  <path d="M300 222 H372 V206 H428 V192 H476 V206 H522 V180 H600 V206 H648 V222 H760 V202 H816 V222 H1136"
+        fill="none" stroke="#F5B14C" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="1158" cy="222" r="9" fill="#F5B14C"/>
+  <circle cx="1158" cy="222" r="17" fill="none" stroke="#F5B14C" stroke-opacity=".35" stroke-width="3"/>
+</svg>

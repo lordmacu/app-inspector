@@ -1,16 +1,65 @@
-# App Inspector
+<p align="center">
+  <img src="website/assets/banner.svg" alt="App Inspector" width="820">
+</p>
 
-[Español](README.md) · **English**
+<p align="center">
+  Look inside an Android app while it runs —methods and data, network, screen, heap and native memory— without modifying or re-signing the APK. And let an AI inspect it over MCP.
+</p>
+
+<p align="center">
+  <img alt="Rooted Android" src="https://img.shields.io/badge/Android-rooted-1E1B4B?style=flat-square">
+  <img alt="MCP: 60 tools" src="https://img.shields.io/badge/MCP-60%20tools-4F46E5?style=flat-square">
+  <a href="https://lordmacu.github.io/app-inspector/en/"><img alt="Documentation" src="https://img.shields.io/badge/docs-guides%20and%20recipes-818CF8?style=flat-square"></a>
+  <a href="https://lordmacu.github.io/app-inspector/llms-full.txt"><img alt="llms-full.txt" src="https://img.shields.io/badge/llms--full.txt-full%20docs%20for%20agents-F5B14C?style=flat-square"></a>
+</p>
+
+<p align="center"><a href="README.md">Español</a> · <b>English</b></p>
 
 A dynamic analysis tool for Android apps: it observes runtime behavior (methods, data, network, screen, heap, native memory) without modifying or re-signing the APK. Built for developers debugging their own app in production and for researchers documenting network protocols. With explicit permission, it also allows intervening (changing values, breakpoints, network rules). It does not require decompiling the app or knowing its source code. Requires a **rooted** device or emulator.
 
-## Why App Inspector
+## How it works
 
-- **No APK changes:** a JVMTI agent loaded at startup or attached to the live process (*late-attach*).
-- **Built for AI:** 58 MCP tools with built-in help (`inspector_help`); Claude inspects without you writing scripts.
-- **Recorded, searchable sessions:** SQLite, `inspector_find_value` to trace where a value came from, and Postman export.
-- **Network from inside the app:** sees the Java stack's requests without a proxy; native TLS with `nativeTls`, `memcap` and native hooks.
-- **Hardware breakpoints without an agent** (`perf_event_open`, no `ptrace`, no change to `TracerPid`) and **per-app intervention gates**, logging, `inspector_undo_all` and `--read-only` mode.
+```mermaid
+flowchart LR
+  subgraph pc["PC"]
+    ia["Claude or another AI agent"]
+    term["Terminal"]
+    cli["inspector-cli<br/>MCP server + CLI"]
+  end
+  subgraph tel["Rooted phone"]
+    svc["App Inspector<br/>service and SQLite sessions"]
+    dmn["inspectord<br/>root daemon"]
+    subgraph obj["App you inspect"]
+      ag["JVMTI agent (C++)"]
+    end
+  end
+  ia -- "MCP" --> cli
+  term -- "CLI" --> cli
+  cli -- "adb" --> svc
+  svc -- "launches the app" --> dmn
+  dmn -. "loads the agent" .-> ag
+  ag -- "trace, network, heap,<br/>native memory" --> svc
+  classDef brand fill:#1E1B4B,stroke:#818CF8,color:#F4F5FB
+  classDef signal fill:#F5B14C,stroke:#F5B14C,color:#1E1B4B
+  class ia,term,cli,svc,dmn brand
+  class ag signal
+```
+
+The agent lives inside the app you inspect and never touches the APK. The phone records every session; from the PC, you or an AI query and intervene over adb.
+
+## What you can do
+
+| Capability | What it gives you |
+|---|---|
+| **Observe** | Method trace with arguments and return values; network from inside the app, with no proxy or CA; screen and view tree; prefs, SQL, crypto and intent events; heap and live objects; live state of fields, StateFlow/LiveData/Compose and native memory. |
+| **Intervene** | With per-app permission: call methods and construct objects, breakpoints that force a return value, rules that fake network responses, tap and type in the UI. `inspector_undo_all` reverts everything. |
+| **Recover code** | Dump the dex files a packer decrypts in memory (even if it frees the buffer), dump a live class by name and decompile it to resolved smali with baksmali, which ships inside the APK. |
+| **Native** | Read and search the memory of any `.so`, native hooks by pattern or address, hardware breakpoints without `ptrace`, and native TLS (BoringSSL/Cronet) with `nativeTls` and `memcap`. |
+| **Sessions** | Everything is recorded in SQLite: find where a value came from (`inspector_find_value`), export to Postman or browse it in the web panel. |
+| **With AI** | 60 MCP tools with built-in help (`inspector_help`), step-by-step recipes and the whole documentation in one file ([`llms-full.txt`](https://lordmacu.github.io/app-inspector/llms-full.txt)). |
+| **Safe by default** | Per-app gates start off, every intervention is logged, there's a `--read-only` mode and the APK is never touched. |
+
+## Compared with other tools
 
 | | App Inspector | Frida / Objection | Xposed / LSPosed | MITM proxy | jadx (static) | Android Studio debugger |
 |---|---|---|---|---|---|---|
@@ -73,6 +122,8 @@ Each app has its own SQLite database in the Inspector's private storage (`databa
 
 | Document | What it contains |
 |---|---|
+| [`recetas/`](https://lordmacu.github.io/app-inspector/en/recetas/) | Step-by-step recipes: network, dex from memory, decompiling to smali, obfuscated classes, crypto, anti-tamper and more. |
+| [`llms-full.txt`](https://lordmacu.github.io/app-inspector/llms-full.txt) | The whole documentation in a single file, so an agent can read it in one go (index: [`llms.txt`](https://lordmacu.github.io/app-inspector/llms.txt)). |
 | [`cli/index.md`](https://lordmacu.github.io/app-inspector/cli/) | Complete reference of all `ctl` commands and flags. |
 | [`guias/en-el-telefono.md`](https://lordmacu.github.io/app-inspector/guias/en-el-telefono/) | Guide to the bubble, its tabs and the per-app switches. |
 | [`website/instalar-mcp.md`](website/instalar-mcp.md) | How to install the MCP in Claude Code/Desktop and verify it. |

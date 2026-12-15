@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="t">
+  <title id="t">App Inspector</title>
+  <defs>
+    <clipPath id="lens"><circle cx="54" cy="54" r="25"/></clipPath>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#1E1B4B"/>
+  <!-- interior de la lente: guías tenues + perfil de profundidad de llamadas (la traza) -->
+  <g clip-path="url(#lens)">
+    <rect x="29" y="29" width="50" height="50" fill="#26225E"/>
+    <path d="M29 44 H79 M29 54 H79 M29 64 H79" stroke="#8B8FB8" stroke-opacity=".22" stroke-width="1.5"/>
+    <path d="M26 68 H35 V60 H42 V51 H49 V60 H54 V43 H62 V60 H68 V68 H84"
+          fill="none" stroke="#F5B14C" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <circle cx="54" cy="54" r="27" fill="none" stroke="#818CF8" stroke-width="7"/>
+  <path d="M75 75 L100 100" stroke="#818CF8" stroke-width="11" stroke-linecap="round"/>
+</svg>
