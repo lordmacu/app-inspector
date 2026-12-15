@@ -333,6 +333,14 @@ class QueryProtocolTest {
         assertTrue(QueryProtocol.parse("capture com.x --declares <init> --in-app") is QueryRequest.Invalid)
     }
 
+    @Test fun captureSetPermiteConstructores() {  // #3: hookear Clase.<init>/<clinit>
+        assertEquals(QueryRequest.Capture("com.x", "com.x.Foo", "<init>", null, 3, true, true, true, null, false),
+            QueryProtocol.parse("capture com.x com.x.Foo.<init>"))
+        assertTrue(QueryProtocol.parse("capture com.x com.x.Foo.<clinit>") is QueryRequest.Capture)
+        // --declares (predicado) sigue rechazando <init> por METHOD_NAME; solo el target Clase.método lo permite
+        assertTrue(QueryProtocol.parse("capture com.x --declares <init> --in-app") is QueryRequest.Invalid)
+    }
+
     @Test fun parsesStaticsAndCaptureCommands() {
         assertEquals(QueryRequest.Statics("com.x", "com.x.Config", null), QueryProtocol.parse("statics com.x com.x.Config"))
         assertEquals(QueryRequest.Statics("com.x", "com.x.Config", 2), QueryProtocol.parse("statics com.x com.x.Config --field 2"))

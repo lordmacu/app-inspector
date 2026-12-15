@@ -179,7 +179,9 @@ object QueryProtocol {
     // la versión viaja codificada con %XX (un versionName puede llevar espacios o '+'); aquí se decodifica
     private val VERSION_TOKEN = Regex("^[A-Za-z0-9._+%-]{1,200}$")
 
-    private val METHOD_TOKEN = Regex("^[A-Za-z0-9_.$]{1,200}$")
+    // <> permitidos para hookear constructores (Clase.<init>) y <clinit>; el agente (isMethodName) valida que el
+    // nombre de método sea exactamente <init>/<clinit> o un identificador, así que un <> suelto se rechaza aguas abajo.
+    private val METHOD_TOKEN = Regex("^[A-Za-z0-9_.$<>]{1,200}$")
 
     private fun decodeVersion(t: String): String? {
         if (!VERSION_TOKEN.matches(t)) return null
