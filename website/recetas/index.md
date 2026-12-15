@@ -25,6 +25,7 @@ Todas usan la **app de prueba del repo** (`com.lordmacu.fixture`), para que cual
 | [Enganchar sin tocar el `.text`](sin-tocar-text.md) | Avanzado | Evitar que un anti-tamper detecte el gancho: hardware en vez de inline. |
 | [Usar la app como oráculo de firma](oraculo-de-firma.md) | Avanzado | heap + call: pedir a la propia app que firme o calcule, sin reversar el algoritmo. |
 | [Sacar el dex descifrado de memoria](dex-de-memoria.md) | Avanzado | Volcar el dex descifrado en runtime cuando el APK está empacado/cifrado. |
+| [Volcar una clase viva (estructura y bytecode)](volcar-clase.md) | Avanzado | Bajar UNA clase por nombre: dex (emulador) o listing legible por GetBytecodes (funciona en físico). |
 | [¿Quién lee este valor?](quien-lee-un-valor.md) | Avanzado | Watchpoint de hardware que revela quién lee o escribe una constante en memoria. |
 
 ## Uso previsto

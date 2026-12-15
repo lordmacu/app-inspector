@@ -72,7 +72,7 @@ sealed interface QueryRequest {
     /** Busca dex en memoria: [all] incluye lo file-backed del sistema/apk; [from]/[to] acotan (to 0 = sin límite); [max] 1..64. */
     data class DexScan(val pkg: String, val all: Boolean, val from: Long, val to: Long, val max: Int) : MemoryQuery
     /** Bytes (representación DEX) de UNA clase viva; [classSig] = firma JNI `Lcom/foo/Bar;`. Responde {handle,total}. */
-    data class ClassDump(val pkg: String, val classSig: String) : MemoryQuery
+    data class ClassDump(val pkg: String, val classSig: String, val listing: Boolean = false) : MemoryQuery
     /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
     data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int, val from: Long = 0, val to: Long = 0, val after: Long = 0, val pid: Int? = null) : MemoryQuery
     /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz), [assignableTo] (clase o interfaz), [declares] (nombre de método exacto), [annotated] (tipo de anotación o *, exige inApp) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
@@ -406,7 +406,15 @@ object QueryProtocol {
             }
         }
         // class-dump <pkg> <firma JNI Lcom/foo/Bar;>
-        "class-dump" -> if (p.size != 3) null else if (!CLASS_SIG.matches(p[2])) QueryRequest.Invalid("class-dump: la clase va como firma JNI, p. ej. Lcom/foo/Bar;") else QueryRequest.ClassDump(pkg, p[2])
+        // class-dump <pkg> <firma JNI> [--format dex|listing]
+        "class-dump" -> if (p.size < 3) null else opts(p, 3, setOf("--format"), emptySet())?.let { o ->
+            val fmt = o["--format"] ?: "dex"
+            when {
+                !CLASS_SIG.matches(p[2]) -> QueryRequest.Invalid("class-dump: la clase va como firma JNI, p. ej. Lcom/foo/Bar;")
+                fmt != "dex" && fmt != "listing" -> QueryRequest.Invalid("class-dump: --format es dex o listing")
+                else -> QueryRequest.ClassDump(pkg, p[2], fmt == "listing")
+            }
+        }
         // classes <pkg> (--implements <interfaz> | --returns <retorno JNI, p. ej. [B>) [--in-app] [--from n] [--max n]
         "classes" -> opts(p, 2, setOf("--implements", "--returns", "--assignable-to", "--declares", "--annotated", "--name-contains", "--from", "--max"), setOf("--in-app", "--all"))?.let { o ->
             val impl = o["--implements"]; val ret = o["--returns"]; val asg = o["--assignable-to"]; val dec = o["--declares"]; val ann = o["--annotated"]; val nc = o["--name-contains"]

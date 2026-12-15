@@ -25,6 +25,7 @@ All of them use the **repo's test app** (`com.lordmacu.fixture`), so anyone can 
 | [Hook without touching `.text`](sin-tocar-text.md) | Advanced | Keep an anti-tamper from detecting the hook: hardware instead of inline. |
 | [Use the app as a signing oracle](oraculo-de-firma.md) | Advanced | heap + call: ask the app itself to sign or compute, without reversing the algorithm. |
 | [Pull the decrypted dex from memory](dex-de-memoria.md) | Advanced | Dump the dex decrypted at runtime when the APK is packed/encrypted. |
+| [Dump one live class (structure and bytecode)](volcar-clase.md) | Advanced | Download ONE class by name: dex (emulator) or readable listing via GetBytecodes (works on physical). |
 | [Who reads this value?](quien-lee-un-valor.md) | Advanced | Hardware watchpoint that reveals who reads or writes a constant in memory. |
 
 ## Intended use

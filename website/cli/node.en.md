@@ -656,6 +656,40 @@ It prints `{files, skipped, truncated}`. Check each file's `checksumOk` and the 
 
 ---
 
+## `inspector class-dump` — Dump ONE live class
+
+What it's for: downloads **one** loaded class by name (even obfuscated or from an in-memory dex). `format: dex` gives the dex representation (for jadx) but needs a *debuggable* runtime; `format: listing` gives a readable `.txt` (structure + dalvik bytecode via `GetBytecodes`) and **works on a production physical phone**.
+
+| | |
+|---|---|
+| **Syntax** | `inspector class-dump <pkg> <Class> --out <directory> [--format dex\|listing]` |
+| **Permission** | None |
+| **MCP equivalent** | [`inspector_class_dump`](../mcp/heap-java.md) |
+
+### Arguments and options
+
+| Argument / option | Required | Default | Description | Example |
+|---|---|---|---|---|
+| `<pkg>` | yes | — | App package. | `com.example.app` |
+| `<Class>` | yes | — | Dotted name (obfuscated included); inner with `$`. The class must already be loaded. | `com.foo.Bar` |
+| `--out directory` | yes | — | Relative directory (created). Saves `<Class>.dex` or `<Class>.txt`. Does not overwrite files. | `--out dump` |
+| `--format dex\|listing` | no | `dex` | `dex`: dex representation (jadx; needs debuggable runtime). `listing`: readable text via `GetBytecodes` (works on physical). | `--format listing` |
+
+### Examples
+
+```bash
+node tools/inspector-cli/bin/inspector.js class-dump com.example.app com.foo.Bar --out dump --format listing
+```
+
+It prints `{path, total, sha256}`. With `listing`, operands (`const-string`, `invoke`, `field`) come out as a raw index (no constant pool).
+
+### Notes and limits
+- `format: dex` on a production physical phone returns a capability error (JVMTI `kArtTiVersion` does not grant `RetransformClasses`): use `listing`.
+- The class must be loaded; otherwise, error.
+- It does not overwrite existing files.
+
+---
+
 ## `inspector state` — Live state
 
 What it's for: watches fields, containers (StateFlow/LiveData/Compose) and native memory, and queries current value, history and origin. Before using it, read the recipe `help estado-en-vivo 0`.

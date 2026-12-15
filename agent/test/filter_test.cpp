@@ -12,6 +12,8 @@ TEST_CASE("filter preset") {
   CHECK_FALSE(f.matches("Lorg/xml/sax/A;"));
   CHECK_FALSE(f.matches("Lorg/w3c/dom/A;"));
   CHECK_FALSE(f.matches("Lgov/nist/javax/sip/A;"));
+  CHECK_FALSE(f.matches("Lmiui/content/res/ThemeZipFile;"));  // ruido MIUI del Redmi
+  CHECK_FALSE(f.matches("Lmiuix/animation/A;"));
   CHECK_FALSE(f.matches("L$Proxy0;"));
   CHECK(f.matches("Lorg/apache/commons/A;"));
 }

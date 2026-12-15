@@ -63,9 +63,9 @@ object Commands {
     }
 
     /** CLASS_DUMP (0xA6): bytes de UNA clase viva por firma JNI [classSig] (`Lcom/foo/Bar;`); responde REPLY_STATUS con count = total y message = handle del byte[] fijado. */
-    fun classDump(reqId: Int, classSig: String): ByteArray {
+    fun classDump(reqId: Int, classSig: String, listing: Boolean = false): ByteArray {
         require(classSig.isNotEmpty()) { "classSig vacío" }
-        return mem(0xA6, reqId, str(classSig))
+        return mem(0xA6, reqId, str(classSig) + byteArrayOf(if (listing) 1 else 0)) // byte final: formato (0 dex, 1 listing)
     }
 
     /** CLASSES (0xA4): enumera clases por interfaz ([mode] 0, [query] = nombre con puntos) por retorno JNI ([mode] 1, [query] p. ej. "[B") o por clase/interfaz asignable ([mode] 2, nombre con puntos) o por método declarado ([mode] 3, nombre exacto); [inApp] limita al classloader de la app; [from] índice de paginación; [limit] 1..500. */

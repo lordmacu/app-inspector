@@ -1161,7 +1161,7 @@ open class QueryHandlers(
         }
         is QueryRequest.ClassDump -> {
             val (repo, _) = memoryRepo(req.pkg)
-            val (handle, total) = mem(agentMsg = true) { repo.classDump(req.classSig) }
+            val (handle, total) = mem(agentMsg = true) { repo.classDump(req.classSig, req.listing) }
             "{\"handle\":$handle,\"total\":$total}"
         }
         is QueryRequest.Classes -> {

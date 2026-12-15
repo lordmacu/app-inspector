@@ -359,6 +359,7 @@ Para qué sirve: bajar los bytes de una sola clase ya cargada, por nombre (aunqu
 |---|---|---|---|---|---|
 | `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
 | `class` | string | sí | — | Nombre de la clase con puntos (internas con `$`). | `"class": "com.foo.Bar"` |
+| `format` | string | no | `dex` | `dex`: representación dex vía RetransformClasses (exige runtime debuggable). `listing`: texto legible (super, interfaces, campos, métodos y bytecode dalvik desensamblado) vía GetBytecodes; funciona en teléfono físico de producción; sin constant pool los const-string salen como índice; guarda `<Clase>.txt`. | `"format": "listing"` |
 | `outDir` | string | sí | — | Directorio del PC (relativo, sin `..`) donde se guarda `<Clase>.dex`; no pisa archivos. | `"outDir": "dex-out"` |
 
 ### Ejemplos

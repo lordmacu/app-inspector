@@ -395,10 +395,10 @@ class AgentRpc(
     }
 
     /** CLASS_DUMP: retransforma la clase y devuelve (handle del byte[] fijado, total de bytes); se lee con [readHandle]. */
-    suspend fun classDump(classSig: String): Pair<Long, Long> {
+    suspend fun classDump(classSig: String, listing: Boolean = false): Pair<Long, Long> {
         need(AgentMessage.AgentCaps.HEAP)
-        if (caps and AgentMessage.AgentCaps.CLASS_DUMP == 0) throw MemoryException(2, "El agente de esta app es anterior o JVMTI no concede retransformar clases: reinicia la app con el Inspector actual para usar class-dump")
-        return call(LONG_MS, { Commands.classDump(it, classSig) }) { next ->
+        if (!listing && caps and AgentMessage.AgentCaps.CLASS_DUMP == 0) throw MemoryException(2, "El agente de esta app es anterior o JVMTI no concede retransformar clases: reinicia la app con el Inspector actual para usar class-dump")
+        return call(LONG_MS, { Commands.classDump(it, classSig, listing) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.ReplyStatus -> {
                     if (m.status != 0) throw MemoryException(m.status, m.message.ifEmpty { statusMessage(m.status, "") })

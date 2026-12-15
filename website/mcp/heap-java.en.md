@@ -359,6 +359,7 @@ What it is for: downloading the bytes of a single already-loaded class by name (
 |---|---|---|---|---|---|
 | `pkg` | string | yes | — | App package. | `"pkg": "com.example.app"` |
 | `class` | string | yes | — | Dotted class name (inner classes with `$`). | `"class": "com.foo.Bar"` |
+| `format` | string | no | `dex` | `dex`: dex representation via RetransformClasses (needs a debuggable runtime). `listing`: readable text (super, interfaces, fields, methods and disassembled dalvik bytecode) via GetBytecodes; works on production physical phones; without a constant pool const-strings show as an index; saves `<Class>.txt`. | `"format": "listing"` |
 | `outDir` | string | yes | — | PC directory (relative, without `..`) where `<Class>.dex` is saved; existing files are not overwritten. | `"outDir": "dex-out"` |
 
 ### Examples

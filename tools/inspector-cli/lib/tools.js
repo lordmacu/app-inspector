@@ -837,17 +837,18 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return dexDump((r) => send(ctx, { ...r, serial, timeoutMs: 120_000 }), a.pkg, a.outDir, { all: a.all, from: a.from, to: a.to, list: a.list });
       }),
     def('inspector_class_dump', 'Volcar UNA clase viva al PC',
-      'Baja al PC los bytes de UNA clase Java cargada, por nombre, aunque esté ofuscada o venga de un dex descifrado en memoria (complementa inspector_dex_dump, que baja dex enteros: esto da una sola clase al instante). Usa JVMTI (RetransformClasses + ClassFileLoadHook) sin modificar la clase. IMPORTANTE: la salida es la REPRESENTACIÓN DEX de la clase (abrible con jadx/baksmali), NO un .class de JVM. Requiere la clase YA cargada en la app (si no, error), un dispositivo con root y un agente que conceda can_retransform_classes (si el JVMTI del attach no la concede, responde error de capacidad); las clases no modificables fallan cerrado. Guarda outDir/<Clase>.dex (no pisa archivos existentes). Devuelve {path, total, sha256} SIN los bytes. AVISO: puede contener secretos (claves, URLs). Solo lectura (no exige permiso).',
+      'Baja al PC los bytes de UNA clase Java cargada, por nombre, aunque esté ofuscada o venga de un dex descifrado en memoria (complementa inspector_dex_dump, que baja dex enteros: esto da una sola clase al instante). Usa JVMTI (RetransformClasses + ClassFileLoadHook) sin modificar la clase. IMPORTANTE: la salida es la REPRESENTACIÓN DEX de la clase (abrible con jadx/baksmali), NO un .class de JVM. Requiere la clase YA cargada en la app (si no, error), un dispositivo con root y un agente que conceda can_retransform_classes (si el JVMTI del attach no la concede, responde error de capacidad); las clases no modificables fallan cerrado. Guarda outDir/<Clase>.dex (no pisa archivos existentes). Devuelve {path, total, sha256} SIN los bytes. AVISO: puede contener secretos (claves, URLs). format:"listing" = volcado de texto legible (estructura: super/interfaces/campos/métodos+firmas + bytecode dalvik desensamblado por método) usando GetBytecodes; funciona en teléfono físico de producción (a diferencia de format:dex, que exige runtime debuggable); sin constant pool los const-string salen como índice; guarda outDir/<Clase>.txt. Solo lectura (no exige permiso).',
       { pkg,
         class: z.string().regex(/^[A-Za-z0-9_$.\-]{1,300}$/).describe('Nombre de la clase con puntos, p. ej. com.foo.Bar (o a.b.c para ofuscadas; los internos con $)'),
+        format: z.enum(['dex', 'listing']).optional().describe('dex (por defecto): representación dex vía RetransformClasses; listing: texto legible vía GetBytecodes (funciona en físico de producción)'),
         outDir: z.string().min(1).describe('Directorio del PC (relativo, sin ..) donde guardar <Clase>.dex') }, RO,
       async (a, ctx) => {
         const serial = await ctx.getSerial();
         const ask = (r) => send(ctx, { ...r, serial, timeoutMs: 60_000 });
-        const file = path.join(a.outDir, `${a.class.split('.').pop().replace(/[^A-Za-z0-9_$-]/g, '_') || 'class'}.dex`);
+        const file = path.join(a.outDir, `${a.class.split('.').pop().replace(/[^A-Za-z0-9_$-]/g, '_') || 'class'}.${a.format === 'listing' ? 'txt' : 'dex'}`);
         safeOutPath(file, 'inspector_class_dump outDir');
         await mkdir(path.dirname(file), { recursive: true });
-        const { handle } = await ask(ops.classDump(a.pkg, a.class));
+        const { handle } = await ask(ops.classDump(a.pkg, a.class, a.format));
         try {
           const r = await readToFile(ask, a.pkg, handle, file);
           return { path: r.path, total: r.total, sha256: r.sha256 };

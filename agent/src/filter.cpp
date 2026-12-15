@@ -38,7 +38,9 @@ bool Filter::matches(std::string_view sig) const {
 std::vector<std::string> Filter::appExclude() {
   return {"android.", "androidx.", "java.", "javax.", "jdk.", "kotlin.", "kotlinx.", "com.android.",
           "com.google.", "dalvik.", "libcore.", "sun.", "org.json.", "org.apache.harmony.", "org.apache.http.",
-          "org.xmlpull.", "org.xml.", "org.w3c.", "gov.nist.", "$Proxy"};
+          "org.xmlpull.", "org.xml.", "org.w3c.", "gov.nist.",
+          "miui.", "miuix.", "com.miui.",  // framework MIUI (Xiaomi): ruido de sistema en el trace, no es la app
+          "$Proxy"};
 }
 
 Filter Filter::appPreset() {

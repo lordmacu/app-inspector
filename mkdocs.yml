@@ -93,9 +93,11 @@ nav:
       - Cuando la red va por Go (gomobile): recetas/red-por-go.md
       - Congelar un proceso en el primer hit (freeze-on-hit): recetas/congelar-proceso.md
       - Entrar a una app con anti-tamper (late-attach): recetas/anti-tamper-late.md
+      - "Trazar el motor en un proceso hijo (:catalog)": recetas/traza-proceso-hijo.md
       - "Enganchar sin tocar el .text": recetas/sin-tocar-text.md
       - Usar la app como oráculo de firma: recetas/oraculo-de-firma.md
       - Sacar el dex descifrado de memoria: recetas/dex-de-memoria.md
+      - Volcar una clase viva (estructura y bytecode): recetas/volcar-clase.md
       - ¿Quién lee este valor?: recetas/quien-lee-un-valor.md
 
 plugins:

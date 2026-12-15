@@ -107,9 +107,9 @@ export const ops = {
   pdump: (pkg, address, length, o = {}) => line('pdump', pkg, address, String(length), opt('pid', pidArg(o.pid))),
   nativeFind: (pkg, pattern, o = {}) => line('native-find', pkg, pattern, o.text && '--text', opt('module', o.module), opt('max', o.max), opt('from', o.from), opt('to', o.to), opt('after', o.after), opt('pid', pidArg(o.pid))),
   // Bytes (representación DEX) de UNA clase viva; `cls` con puntos (com.foo.Bar) -> firma JNI Lcom/foo/Bar;. Responde {handle,total}.
-  classDump: (pkg, cls) => {
+  classDump: (pkg, cls, format) => {
     if (!/^[A-Za-z0-9_$.\-]{1,300}$/.test(cls ?? '')) throw new InspectorError(`class-dump: nombre de clase no válido (${cls}); usa com.foo.Bar`, 2);
-    return line('class-dump', pkg, `L${cls.replace(/\./g, '/')};`);
+    return line('class-dump', pkg, `L${cls.replace(/\./g, '/')};`, ...(format === 'listing' ? ['--format', 'listing'] : []));
   },
   // Enumera clases cargadas por interfaz (implements) o por retorno JNI (returns); inApp limita al classloader de la app.
   classes: (pkg, o = {}) => line('classes', pkg, opt('implements', o.implements), opt('returns', o.returns), opt('assignable-to', o.assignableTo), opt('declares', o.declares), opt('annotated', o.annotated), opt('name-contains', o.nameContains), o.all && '--all', o.inApp && '--in-app', opt('from', o.from), opt('max', o.max)),

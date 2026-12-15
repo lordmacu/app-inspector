@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { realpathSync, existsSync, readFileSync } from 'node:fs';
+import { realpathSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { z } from 'zod';
 import { makeCtx } from './mcp.js';
 import { compact } from '../lib/compact.js';
@@ -15,7 +15,7 @@ import { provisionHelperAgent } from '../lib/helperagent.js';
 import { pkgOfApk, ensureInstalled, ensureEnabled, launchRetrying } from '../lib/apkinstall.js';
 
 const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'observe', 'watch', 'full', 'off', 'all', 'list', 'reinstall', 'late']);
-const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out', 'view', 'id', 'text', 'key', 'from', 'to', 'port', 'host', 'iface', 'seconds', 'max', 'pid', 'filter', 'chain']);
+const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out', 'view', 'id', 'text', 'key', 'from', 'to', 'port', 'host', 'iface', 'seconds', 'max', 'pid', 'filter', 'chain', 'format']);
 const usage = (m) => new InspectorError(m, 2);
 
 function parseArgs(argv) {
@@ -36,7 +36,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|methods-live|call|pin|unpin|find-value|read|dex-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|pcap|tools|tool|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--late] [--wait [segundos]] (--late: adjunta a la app ya abierta sin relanzarla, para apps anti-tamper) / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg|ruta.apk> [--reinstall] [--main] [--native-tls]: (con .apk: instala si falta —o reinstala con --reinstall— y habilita) relanza con traza (--main incluye el hilo UI; --native-tls captura TLS nativo), espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  pcap <pkg> --port n [--host ip] [--iface i|any] [--seconds s] [--max n] [--out archivo.pcap]: captura de red (root) a un .pcap; con --out lo baja al PC\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  tools: lista las herramientas del MCP (nombre, título, si está en --read-only)\n  tool <nombre> [<json>|@archivo.json] [--read-only]: ejecuta una herramienta del MCP (con o sin prefijo inspector_) validando con su esquema\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|methods-live|call|pin|unpin|find-value|read|dex-dump|class-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|pcap|tools|tool|raw> …\n  class-dump <pkg> <Clase> --out <dir> [--format dex|listing]: baja UNA clase viva por nombre; dex (jadx, exige runtime debuggable) o listing (texto por GetBytecodes, funciona en físico)\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--late] [--wait [segundos]] (--late: adjunta a la app ya abierta sin relanzarla, para apps anti-tamper) / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg|ruta.apk> [--reinstall] [--main] [--native-tls]: (con .apk: instala si falta —o reinstala con --reinstall— y habilita) relanza con traza (--main incluye el hilo UI; --native-tls captura TLS nativo), espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  pcap <pkg> --port n [--host ip] [--iface i|any] [--seconds s] [--max n] [--out archivo.pcap]: captura de red (root) a un .pcap; con --out lo baja al PC\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  tools: lista las herramientas del MCP (nombre, título, si está en --read-only)\n  tool <nombre> [<json>|@archivo.json] [--read-only]: ejecuta una herramienta del MCP (con o sin prefijo inspector_) validando con su esquema\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const isApk = (x) => /\.apk$/i.test(x ?? '') && existsSync(x);
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls'), late: a.flags.has('late') });
@@ -60,6 +60,7 @@ function plan(cmd, a, rawRest) {
       if (a.o.text === undefined && a.o.key === undefined) throw usage('input: indica --text y/o --key');
       return ops.uiInput(pkg, { view: a.o.view, text: a.o.text, key: a.o.key });
     case 'dex-dump': need(1, '<pkg> (--out <directorio> | --list) [--all] [--from 0xADDR] [--to 0xADDR]'); return ops.dexScan(pkg, { all: a.flags.has('all'), from: a.o.from, to: a.o.to });
+    case 'class-dump': need(2, '<pkg> <Clase> --out <directorio> [--format dex|listing]'); return ops.classDump(pkg, rest[0], a.o.format);
     case 'get': need(2, '<pkg> <objetivo>'); return ops.get(pkg, rest[0]);
     case 'methods': need(2, '<pkg> <Clase> [--inherited]'); return ops.methods(pkg, rest[0], { inherited: a.flags.has('inherited') });
     case 'methods-live': need(1, '<pkg> [--after <cursor>] [--limit <n>]'); return ops.methodsLive(pkg, { after: a.o.after, limit: a.o.limit });
@@ -267,6 +268,17 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
     }
     else if (cmd === 'read' && a.o.out !== undefined) result = await readToFile((x) => ask(x, serial), pkg, a.pos[1], a.o.out, {});
     else if (cmd === 'dex-dump') result = await dexDump((x) => ask(x, serial), pkg, a.o.out, { all: a.flags.has('all'), from: a.o.from, to: a.o.to, list: a.flags.has('list') });
+    else if (cmd === 'class-dump') {
+      if (!a.o.out) throw usage('uso: inspector class-dump <pkg> <Clase> --out <directorio> [--format dex|listing]');
+      const cls = a.pos[1];
+      const base = (cls.split('.').pop() || 'class').replace(/[^A-Za-z0-9_$-]/g, '_') || 'class';
+      const file = path.join(a.o.out, `${base}.${a.o.format === 'listing' ? 'txt' : 'dex'}`);  // relativa: readToFile valida con safeOutPath
+      safeOutPath(file, 'class-dump --out');  // valida (rechaza absolutas/.. fuera del cwd) antes de crear el dir
+      mkdirSync(path.dirname(file), { recursive: true });
+      const { handle } = await ask(ops.classDump(pkg, cls, a.o.format), serial);
+      try { result = await readToFile((x) => ask(x, serial), pkg, handle, file); }
+      finally { await ask(ops.pin(pkg, handle, false), serial).catch(() => {}); } // suelta el byte[] fijado
+    }
     else result = withSearchHint(r, await ask(r, serial));
     out(hum ? human(result) : JSON.stringify(result));
     return 0;

@@ -656,6 +656,40 @@ Sale `{files, skipped, truncated}`. Mira `checksumOk` de cada archivo y las razo
 
 ---
 
+## `inspector class-dump` — Volcar UNA clase viva
+
+Para qué sirve: baja al PC **una** clase cargada por nombre (aunque sea ofuscada o venga de un dex en memoria). `format: dex` da la representación dex (para jadx) pero exige un runtime *debuggable*; `format: listing` da un `.txt` legible (estructura + bytecode dalvik por `GetBytecodes`) y **funciona en teléfono físico de producción**.
+
+| | |
+|---|---|
+| **Sintaxis** | `inspector class-dump <pkg> <Clase> --out <directorio> [--format dex\|listing]` |
+| **Permiso** | Ninguno |
+| **Equivalente MCP** | [`inspector_class_dump`](../mcp/heap-java.md) |
+
+### Argumentos y opciones
+
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<Clase>` | sí | — | Nombre con puntos (ofuscado incluido); internos con `$`. La clase debe estar ya cargada. | `com.foo.Bar` |
+| `--out directorio` | sí | — | Directorio relativo (se crea). Guarda `<Clase>.dex` o `<Clase>.txt`. No pisa archivos. | `--out dump` |
+| `--format dex\|listing` | no | `dex` | `dex`: representación dex (jadx; exige runtime debuggable). `listing`: texto legible por `GetBytecodes` (funciona en físico). | `--format listing` |
+
+### Ejemplos
+
+```bash
+node tools/inspector-cli/bin/inspector.js class-dump com.example.app com.foo.Bar --out dump --format listing
+```
+
+Sale `{path, total, sha256}`. Con `listing`, los operandos (`const-string`, `invoke`, `field`) salen como índice crudo (sin constant pool).
+
+### Notas y límites
+- `format: dex` en un físico de producción responde error de capacidad (JVMTI `kArtTiVersion` no concede `RetransformClasses`): usá `listing`.
+- La clase tiene que estar cargada; si no, error.
+- No pisa archivos existentes.
+
+---
+
 ## `inspector state` — Estado en vivo
 
 Para qué sirve: vigila campos, contenedores (StateFlow/LiveData/Compose) y memoria nativa, y consulta valor actual, historial y origen. Antes de usarlo lee la receta `help estado-en-vivo 0`.
