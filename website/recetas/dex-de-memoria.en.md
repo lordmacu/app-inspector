@@ -136,7 +136,7 @@ Response (trimmed):
 Here only one of the five copies falls in range (`0x732197a0`); if it came back empty, move the window according to the addresses from Step 3.
 
 ## Step 6 — Open it with jadx (and fix the checksum if needed)
-Open the downloaded `.dex` with jadx. In the fixture the payload is a clean dex and opens right away. In a real packer, sometimes it doesn't:
+Open the downloaded `.dex` with jadx, or run it through `inspector_decompile` (baksmali → resolved smali that never crashes; or jadx → Java), which ships baksmali bundled in the APK (nothing to install). In the fixture the payload is a clean dex and opens right away. In a real packer, sometimes it doesn't:
 
 - **Inconsistent checksum.** The in-memory dex may have the header's `checksum` (adler32) or `sha1` signature not matching, because the packer touches them or leaves them half done. `checksumOk: false` in the response is the clue. jadx complains about the header; the fix is to recompute in this order: first the sha1 signature (bytes 12-31) over everything from byte 32 to the end, and then the adler32 (bytes 8-11) over everything from byte 12 to the end, which already includes the new sha1.
 - **Multidex blob.** Sometimes the dump is a big chunk with several dex files glued together and a header that doesn't match the size (for example a tiny `class_defs_size` in 17 MB). You search for all occurrences of the `dex\n035` magic (or `038`/`039`) inside the file, pick the dex that contains the classes you care about and cut it from its offset to the `file_size` of its own header. Then recompute the checksum as above.

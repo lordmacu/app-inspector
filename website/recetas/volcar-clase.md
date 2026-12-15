@@ -64,7 +64,7 @@ La **cabecera** te da super, interfaces y modificadores; los **campos** con tipo
 ## Si querés nombres resueltos o Java decompilado
 El `listing` te da la forma, no los nombres. Para resolverlos:
 - **Emulador / debuggable:** `format:"dex"` + jadx ya decompila a Java con todo resuelto.
-- **Físico, clase de un dex en memoria:** bajá el **dex entero** con [`inspector_dex_dump`](dex-de-memoria.md) (que rescata incluso dex de `InMemoryDexClassLoader` liberados) y corré `baksmali`/`jadx` sobre ese `.dex` en la PC — ahí sí los índices se resuelven a nombres.
+- **Físico, clase de un dex en memoria:** bajá el **dex entero** con [`inspector_dex_dump`](dex-de-memoria.md) (que rescata incluso dex de `InMemoryDexClassLoader` liberados) y pasalo por `inspector_decompile` (baksmali → smali resuelto; jadx → Java) — ahí los índices se resuelven a nombres. `inspector_decompile` trae baksmali bundleado en el APK, así que no hay que instalar nada.
 
 ## La técnica (en general)
 El motor sólo ejecuta código que ART ya cargó como `Class`. `inspector_class_dump` aprovecha eso: resuelve la clase viva por nombre (vía el classloader de la app, así ve dex hijos descifrados) y la serializa con JVMTI. En un runtime *debuggable* puede **retransformar** y entregar el dex de la clase (nombres resueltos al abrir en jadx). En un físico de producción ese permiso no existe, pero **sí** el de leer bytecode por método (`GetBytecodes`), con lo que se arma un listado legible de estructura + instrucciones. La diferencia es sólo cuánto se resuelve: la forma la tenés siempre; los nombres, sólo con dex (emulador) o bajando el dex entero y resolviéndolo en la PC.

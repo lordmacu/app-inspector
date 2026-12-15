@@ -717,7 +717,8 @@ node tools/inspector-cli/bin/inspector.js decompile dump/dex-0x7f000000.dex --ou
 It prints `{outDir, tool, ok, files}`.
 
 ### Notes and limits
-- If the tool is not found: "no encontré baksmali: instalalo y ponelo en PATH, o apuntá INSPECTOR_BAKSMALI al .jar".
+- If the tool isn't found in env/PATH/cache and can't be auto-extracted from the APK: error with instructions to install baksmali/jadx.
+- baksmali is **bundled** in the inspector APK (built from source) and auto-extracted to `~/.inspector/tools/` on first use: that's why it works offline with nothing to install. To rebuild/update: clone `github.com/google/smali`, `./gradlew :baksmali:fatJar`, copy the fat-jar into `app/src/main/assets/` and rebuild. jadx is not bundled.
 - 120 s timeout.
 
 ---

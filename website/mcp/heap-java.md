@@ -397,6 +397,8 @@ Para qué sirve: corre `baksmali` (smali con nombres resueltos, no crashea) o `j
 
 Devuelve `{outDir, tool, ok, files}`. Timeout de 120 s; si la herramienta sale con error, se devuelve su stderr recortado.
 
+**baksmali viene bundleado:** el fat-jar ejecutable de baksmali (construido de source) viaja como asset del APK del inspector; por eso el auto-extract funciona offline y sin instalar nada tras instalar la app. Para actualizarlo/reconstruirlo: cloná `github.com/google/smali`, corré `./gradlew :baksmali:fatJar`, copiá el `baksmali-*-fat.jar` resultante a `app/src/main/assets/` y recompilá el APK. jadx NO viene bundleado (es más pesado): para `tool: jadx` instalalo y ponelo en PATH o apuntá `INSPECTOR_JADX`.
+
 ---
 
 ## `inspector_dex_dump` — Volcar dex en memoria al PC

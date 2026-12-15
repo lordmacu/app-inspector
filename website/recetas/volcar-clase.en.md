@@ -64,7 +64,7 @@ The **header** gives you super, interfaces and modifiers; the **fields** with ty
 ## If you want resolved names or decompiled Java
 The `listing` gives you the shape, not the names. To resolve them:
 - **Emulator / debuggable:** `format:"dex"` + jadx already decompiles to Java with everything resolved.
-- **Physical, class from an in-memory dex:** download the **whole dex** with [`inspector_dex_dump`](dex-de-memoria.md) (which rescues even freed `InMemoryDexClassLoader` dexes) and run `baksmali`/`jadx` on that `.dex` on the PC — there the indices do resolve to names.
+- **Physical, class from an in-memory dex:** download the **whole dex** with [`inspector_dex_dump`](dex-de-memoria.md) (which rescues even freed `InMemoryDexClassLoader` dexes) and run it through `inspector_decompile` (baksmali → resolved smali; jadx → Java) — there the indices resolve to names. `inspector_decompile` ships baksmali bundled in the APK, so nothing needs installing.
 
 ## The technique (in general)
 The engine only runs code ART has already loaded as a `Class`. `inspector_class_dump` leans on that: it resolves the live class by name (via the app's classloader, so it sees decrypted child dexes) and serializes it with JVMTI. On a *debuggable* runtime it can **retransform** and deliver the class's dex (names resolved when opened in jadx). On a production physical phone that permission doesn't exist, but reading per-method bytecode (`GetBytecodes`) does, which yields a readable listing of structure + instructions. The only difference is how much gets resolved: you always have the shape; the names, only with dex (emulator) or by downloading the whole dex and resolving it on the PC.
