@@ -54,9 +54,9 @@ The agent lives inside the app you inspect and never touches the APK. The phone 
 
 | Capability | What it gives you |
 |---|---|
-| **Observe** | Method trace with arguments and return values; network from inside the app, with no proxy or CA; screen and view tree; prefs, SQL, crypto and intent events; heap and live objects; live state of fields, StateFlow/LiveData/Compose and native memory. |
+| **Observe** | Method trace with arguments and return values; network from inside the app, with no proxy or CA; screen and view tree; prefs, SQL, crypto and intent events; heap and live objects; what an object receives when it is constructed (capturing `Class.<init>`); live state of fields, StateFlow/LiveData/Compose and native memory. |
 | **Intervene** | With per-app permission: call methods and construct objects, breakpoints that force a return value, rules that fake network responses, tap and type in the UI. `inspector_undo_all` reverts everything. |
-| **Recover code** | Dump the dex files a packer decrypts in memory (even if it frees the buffer), dump a live class by name and decompile it to resolved smali with baksmali, which ships inside the APK. |
+| **Recover code** | Dump the dex files a packer decrypts in memory, even if it frees the buffer (`inspector_dex_dump`); dump a live class by name (`inspector_class_dump`, with a readable listing that works on a physical phone) and decompile any dex to resolved smali (`inspector_decompile`, with baksmali inside the APK: nothing to install). |
 | **Native** | Read and search the memory of any `.so`, native hooks by pattern or address, hardware breakpoints without `ptrace`, and native TLS (BoringSSL/Cronet) with `nativeTls` and `memcap`. |
 | **Sessions** | Everything is recorded in SQLite: find where a value came from (`inspector_find_value`), export to Postman or browse it in the web panel. |
 | **With AI** | 60 MCP tools with built-in help (`inspector_help`), step-by-step recipes and the whole documentation in one file ([`llms-full.txt`](https://lordmacu.github.io/app-inspector/llms-full.txt)). |
@@ -126,6 +126,8 @@ Each app has its own SQLite database in the Inspector's private storage (`databa
 | Document | What it contains |
 |---|---|
 | [`recetas/`](https://lordmacu.github.io/app-inspector/en/recetas/) | Step-by-step recipes: network, dex from memory, decompiling to smali, obfuscated classes, crypto, anti-tamper and more. |
+| [`recetas/decompilar-dex`](https://lordmacu.github.io/app-inspector/en/recetas/decompilar-dex/) | From a `.dex` to readable smali/Java with `inspector_decompile`. |
+| [`recetas/volcar-clase`](https://lordmacu.github.io/app-inspector/en/recetas/volcar-clase/) | Dump a live class by name: dex (emulator) or readable listing (physical phone). |
 | [`llms-full.txt`](https://lordmacu.github.io/app-inspector/llms-full.txt) | The whole documentation in a single file, so an agent can read it in one go (index: [`llms.txt`](https://lordmacu.github.io/app-inspector/llms.txt)). |
 | [`cli/index.md`](https://lordmacu.github.io/app-inspector/cli/) | Complete reference of all `ctl` commands and flags. |
 | [`guias/en-el-telefono.md`](https://lordmacu.github.io/app-inspector/guias/en-el-telefono/) | Guide to the bubble, its tabs and the per-app switches. |
