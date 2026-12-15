@@ -61,6 +61,31 @@ class InspectorDaemon(
     /** Serializa "registrar+setprop" de launch con "foto+limpieza" de sweep/stop. */
     private val lock = Any()
 
+    /**
+     * `relay <pid>`: puente entre la app Inspector y el socket `@inspector.<pid>` del agente. Con SELinux Enforcing la
+     * constraint MLS `mlsconstrain unix_stream_socket connectto (l1 == l2 or t1/t2 == mlstrustedsubject)` impide que una
+     * `untrusted_app` (el Inspector) conecte a otra de categorías distintas (la app objetivo), y una regla `allow` no la
+     * salta. El daemon corre en el dominio `magisk` (mlstrustedsubject) y sí puede; el agente acepta uid 0. Responde
+     * `ok <uid del agente>` (el cliente lo compara con el uid de la app) y copia bytes en ambos sentidos hasta que uno cierre.
+     */
+    fun relay(pid: Int, peerUid: Int, client: android.net.LocalSocket, relays: java.util.concurrent.Semaphore) {
+        val out = client.outputStream
+        fun reply(s: String) = runCatching { out.write("$s\n".toByteArray()); out.flush() }
+        if (peerUid != inspectorUid && peerUid != 0) { reply("err denied"); return }
+        if (!relays.tryAcquire()) { reply("err ocupado"); return }
+        val agent = android.net.LocalSocket()
+        try {
+            try { agent.connect(android.net.LocalSocketAddress("inspector.$pid", android.net.LocalSocketAddress.Namespace.ABSTRACT)) }
+            catch (e: java.io.IOException) { reply("err connect ${e.message ?: "?"}"); return }
+            client.soTimeout = 0  // la sesión puede pasar mucho rato sin tráfico
+            if (reply("ok ${agent.peerCredentials.uid}").isFailure) return
+            val back = thread(isDaemon = true) { pump(agent.inputStream, out); runCatching { client.shutdownOutput() } }
+            pump(client.inputStream, agent.outputStream)
+            runCatching { agent.shutdownOutput() }; runCatching { agent.shutdownInput() }  // destraba el hilo de vuelta
+            back.join(5_000)
+        } finally { runCatching { agent.close() }; relays.release() }
+    }
+
     /** [body]: contenido del archivo de arranque si la línea trae `cfg=<n>` (ver [readRequest]). */
     fun handle(line: String, peerUid: Int, body: ByteArray? = null): String {
         if (peerUid != inspectorUid && peerUid != 0) return "err denied"
@@ -769,6 +794,30 @@ class InspectorDaemon(
             return line to out.toByteArray()
         }
 
+        /** `relay <pid>` → pid (> 0), o null si la línea no es exactamente eso. */
+        fun relayPid(line: String): Int? {
+            val a = line.trim().split(Regex("\\s+"))
+            return if (a.size == 2 && a[0] == "relay") a[1].toIntOrNull()?.takeIf { it > 0 } else null
+        }
+
+        /** Copia [input] → [output] hasta EOF o hasta que un lado falle (el otro extremo cerró); devuelve los bytes copiados. */
+        fun pump(input: java.io.InputStream, output: java.io.OutputStream): Long {
+            val buf = ByteArray(64 * 1024)
+            var total = 0L
+            try {
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    output.write(buf, 0, n); output.flush()
+                    total += n
+                }
+            } catch (_: java.io.IOException) { }
+            return total
+        }
+
+        /** Puentes `relay` vivos a la vez (cada sesión grabando ocupa uno, fuera de [MAX_CLIENTS]). */
+        const val MAX_RELAYS = 32
+
         /** Clientes atendidos a la vez; el que sobra recibe `err ocupado`. */
         const val MAX_CLIENTS = 8
         /** Plazo total para recibir un pedido entero (además del soTimeout de cada lectura). */
@@ -791,10 +840,12 @@ class InspectorDaemon(
         }
 
         /** Atiende un pedido ya admitido: lo lee con plazo total y escribe la respuesta (nada si vence o se corta). */
-        fun respond(input: java.io.InputStream, output: java.io.OutputStream, deadlineMs: Long, handle: (String, ByteArray?) -> String) {
+        /** [relay]: si devuelve true, se quedó con la conexión (puente `relay`) y aquí no se responde nada. */
+        fun respond(input: java.io.InputStream, output: java.io.OutputStream, deadlineMs: Long, relay: ((String) -> Boolean)? = null, handle: (String, ByteArray?) -> String) {
             val (line, body) = try {
                 readRequest(DeadlineInputStream(input, System.nanoTime() + deadlineMs * 1_000_000)) ?: return
             } catch (_: java.io.IOException) { return }
+            if (relay != null && relay(line)) return
             output.write((handle(line, body) + "\n").toByteArray()); output.flush()
         }
 
@@ -997,6 +1048,7 @@ class InspectorDaemon(
             thread(isDaemon = true) { while (true) { runCatching { a11y.tick()?.let { System.err.println(it) } }; runCatching { Thread.sleep(3_000) } } }
             val server = LocalServerSocket("inspectord")
             val slots = java.util.concurrent.Semaphore(MAX_CLIENTS)
+            val relays = java.util.concurrent.Semaphore(MAX_RELAYS)
             while (true) {
                 // Un error de accept (o sin memoria) no mata el daemon: se reintenta.
                 val s = try { server.accept() } catch (_: Throwable) { runCatching { Thread.sleep(100) }; continue }
@@ -1008,10 +1060,19 @@ class InspectorDaemon(
                     try {
                         s.soTimeout = 5000
                         thread {
+                            var slotHeld = true
                             try {
-                                respond(s.inputStream, s.outputStream, REQUEST_DEADLINE_MS) { line, body -> d.handle(line, peer, body) }
+                                val relay = { line: String ->
+                                    val pid = relayPid(line)
+                                    if (pid == null) false else {
+                                        slots.release(); slotHeld = false  // el puente dura toda la sesión: no ocupa un cupo de pedido
+                                        d.relay(pid, peer, s, relays)
+                                        true
+                                    }
+                                }
+                                respond(s.inputStream, s.outputStream, REQUEST_DEADLINE_MS, relay) { line, body -> d.handle(line, peer, body) }
                             } catch (_: Throwable) {
-                            } finally { runCatching { s.close() }; slots.release() }
+                            } finally { runCatching { s.close() }; if (slotHeld) slots.release() }
                         }
                     } catch (t: Throwable) { slots.release(); throw t }
                 } catch (_: Throwable) { runCatching { s.close() } }

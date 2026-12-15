@@ -44,6 +44,8 @@ adb -s SERIAL shell "su -c 'cat /proc/net/unix'" | grep -E "@inspectord|@inspect
 !!! warning "With SELinux *Enforcing* the session does not hook"
     The Inspector app is an `untrusted_app` with its own MLS categories. It cannot `connectto` the `@inspector.<pid>` socket of the agent living **inside the target app** (another `untrusted_app` with different categories). The agent injects and opens its socket, but `sessions` stays `[]`. Hardware breakpoints (`perf_event_open`) have the same problem.
 
+    **Sessions no longer depend on this.** The block is the MLS constraint `mlsconstrain unix_stream_socket connectto (l1 == l2 or t1 == mlstrustedsubject or t2 == mlstrustedsubject)`, which no `allow` rule can bypass. When the direct `connectto` fails with `EACCES`, the app asks the daemon for a bridge (`relay <pid>`). `inspectord` runs in the `magisk` domain, which is `mlstrustedsubject`; it connects to the agent and copies bytes both ways. No `setenforce 0` needed. What follows still applies to hardware breakpoints.
+
 Symptom in the Inspector process's logcat:
 
 ```text
