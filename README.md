@@ -33,12 +33,12 @@ flowchart LR
       ag["Agente JVMTI (C++)"]
     end
   end
-  ia -- "MCP" --> cli
-  term -- "CLI" --> cli
-  cli -- "adb" --> svc
-  svc -- "lanza la app" --> dmn
-  dmn -. "carga el agente" .-> ag
-  ag -- "traza, red, heap,<br/>memoria nativa" --> svc
+  ia -->|MCP| cli
+  term -->|CLI| cli
+  cli -->|adb| svc
+  svc -->|lanza la app| dmn
+  dmn -.->|carga el agente| ag
+  ag -->|"traza, red, heap,<br/>memoria nativa"| svc
   classDef marca fill:#1E1B4B,stroke:#818CF8,color:#F4F5FB
   classDef senal fill:#F5B14C,stroke:#F5B14C,color:#1E1B4B
   class ia,term,cli,svc,dmn marca
