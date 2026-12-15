@@ -692,7 +692,7 @@ Sale `{path, total, sha256}`. Con `listing`, los operandos (`const-string`, `inv
 
 ## `inspector decompile` — Decompilar un .dex ya bajado
 
-Para qué sirve: corre `baksmali` (por defecto) o `jadx` sobre un `.dex` ya bajado al PC (de `dex-dump` o `class-dump --format dex`) y escribe la salida en un directorio. No usa el dispositivo.
+Para qué sirve: corre `baksmali` (por defecto) o `jadx` sobre un `.dex` ya bajado al PC (de `dex-dump` o `class-dump --format dex`) y escribe la salida en un directorio. No usa el dispositivo. Si no hay baksmali en env/PATH/caché, se auto-extrae el fat-jar bundleado del APK del inspector instalado (vía adb) la primera vez.
 
 | | |
 |---|---|

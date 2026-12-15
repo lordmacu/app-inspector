@@ -374,7 +374,7 @@ Devuelve `{path, total, sha256}` sin los bytes.
 
 ## `inspector_decompile` — Decompilar un .dex ya bajado
 
-Para qué sirve: corre `baksmali` (smali con nombres resueltos, no crashea) o `jadx` (Java, best-effort) sobre un `.dex` que ya está en el PC (el de `inspector_dex_dump` o `inspector_class_dump` con `format: dex`) y deja la salida en `outDir`. No toca el dispositivo. La herramienta se busca en `INSPECTOR_BAKSMALI` / `INSPECTOR_JADX` (un `.jar` se ejecuta con `java -jar`) o en `PATH`; si falta, error: «no encontré baksmali: instalalo y ponelo en PATH, o apuntá INSPECTOR_BAKSMALI al .jar».
+Para qué sirve: corre `baksmali` (smali con nombres resueltos, no crashea) o `jadx` (Java, best-effort) sobre un `.dex` que ya está en el PC (el de `inspector_dex_dump` o `inspector_class_dump` con `format: dex`) y deja la salida en `outDir`. No toca el dispositivo. La herramienta se busca en `INSPECTOR_BAKSMALI` / `INSPECTOR_JADX` (un `.jar` se ejecuta con `java -jar`) o en `PATH`; si falta, error: «no encontré baksmali: instalalo y ponelo en PATH, o apuntá INSPECTOR_BAKSMALI al .jar». Si no hay baksmali en env/PATH/caché, se auto-extrae el fat-jar bundleado del APK del inspector instalado (vía adb) la primera vez.
 
 | | |
 |---|---|

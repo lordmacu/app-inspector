@@ -692,7 +692,7 @@ It prints `{path, total, sha256}`. With `listing`, operands (`const-string`, `in
 
 ## `inspector decompile` — Decompile an already-downloaded .dex
 
-What it's for: runs `baksmali` (default) or `jadx` on a `.dex` already on the PC (from `dex-dump` or `class-dump --format dex`) and writes the output to a directory. It does not use the device.
+What it's for: runs `baksmali` (default) or `jadx` on a `.dex` already on the PC (from `dex-dump` or `class-dump --format dex`) and writes the output to a directory. It does not use the device. If baksmali is not in env/PATH/cache, the bundled fat-jar is auto-extracted from the installed inspector APK (via adb) the first time.
 
 | | |
 |---|---|

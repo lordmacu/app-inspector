@@ -200,7 +200,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
     hum = a.flags.has('human');
     if (cmd === 'decompile') {
       if (a.pos.length < 1 || !a.o.out) throw usage('uso: inspector decompile <dexfile> --out <dir> [--tool baksmali|jadx]');
-      const r = await decompile({ dex: a.pos[0], outDir: a.o.out, tool: a.o.tool });
+      const r = await decompile({ dex: a.pos[0], outDir: a.o.out, tool: a.o.tool }, process.env, undefined, undefined, () => resolveSerial(g.serial ?? a.o.serial).catch(() => null));
       out(hum ? human(r) : JSON.stringify(r));
       return 0;
     }

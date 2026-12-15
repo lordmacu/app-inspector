@@ -374,7 +374,7 @@ Returns `{path, total, sha256}` without the bytes.
 
 ## `inspector_decompile` — Decompile an already-downloaded .dex
 
-What it's for: runs `baksmali` (smali with resolved names, never crashes) or `jadx` (Java, best-effort) on a `.dex` already on the PC (the one from `inspector_dex_dump` or `inspector_class_dump` with `format: dex`) and writes the output to `outDir`. It does not touch the device. The tool is looked up in `INSPECTOR_BAKSMALI` / `INSPECTOR_JADX` (a `.jar` runs with `java -jar`) or in `PATH`; if missing, it errors: "no encontré baksmali: instalalo y ponelo en PATH, o apuntá INSPECTOR_BAKSMALI al .jar".
+What it's for: runs `baksmali` (smali with resolved names, never crashes) or `jadx` (Java, best-effort) on a `.dex` already on the PC (the one from `inspector_dex_dump` or `inspector_class_dump` with `format: dex`) and writes the output to `outDir`. It does not touch the device. The tool is looked up in `INSPECTOR_BAKSMALI` / `INSPECTOR_JADX` (a `.jar` runs with `java -jar`) or in `PATH`; if missing, it errors: "no encontré baksmali: instalalo y ponelo en PATH, o apuntá INSPECTOR_BAKSMALI al .jar". If baksmali is not in env/PATH/cache, the bundled fat-jar is auto-extracted from the installed inspector APK (via adb) the first time.
 
 | | |
 |---|---|

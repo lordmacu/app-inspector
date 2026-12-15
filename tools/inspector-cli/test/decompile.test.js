@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveTool, decompileCmd, decompile } from '../lib/decompile.js';
+import { resolveTool, decompileCmd, decompile, pickAssetEntry } from '../lib/decompile.js';
 
 const none = () => null;
 // caché que NO existe: fuerza el camino env/PATH/no-encontrada sin depender del ~/.inspector/tools real de la máquina.
@@ -46,4 +46,16 @@ test('no encontrada → null y error claro (código 2)', async () => {
       (e) => e.code === 2 && /no encontré baksmali/.test(e.message));
     await assert.rejects(decompile({ dex: '../a.dex', outDir: 'o' }, {}, none, NOCACHE), { code: 2 });
   } finally { process.chdir(prev); }
+});
+
+test('pickAssetEntry: elige assets/baksmali*.jar e ignora el resto', () => {
+  const out = `Archive:  base.apk
+  Length      Date    Time    Name
+---------  ---------- -----   ----
+     1234  2026-01-01 00:00   classes.dex
+  4455286  2026-01-01 00:00   assets/baksmali-3.0.10-fat.jar
+      100  2026-01-01 00:00   assets/other.jar
+`;
+  assert.equal(pickAssetEntry(out), 'assets/baksmali-3.0.10-fat.jar');
+  assert.equal(pickAssetEntry('  10  2026-01-01 00:00   assets/other.jar\n'), null);
 });
