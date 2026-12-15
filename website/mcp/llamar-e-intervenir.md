@@ -42,6 +42,7 @@ Para qué sirve: ejecuta un método de la app dentro de su proceso y devuelve su
 | `args` | arreglo JSON | no | `[]` | Argumentos. Máx. 3500 caracteres al serializarse. Objeto vivo: `{"ref":"#n"}` o `{"ref":"Clase@hash"}`. Arreglos literales: `{"bytes":"<base64>"}` o `{"hex":"…"}` → `byte[]`; `{"ints":[…]}` → `int[]`; `{"longs":[…]}` → `long[]`; `{"strings":[…]}` → `String[]`. | `"args": ["hola", {"hex": "68656c6c6f"}]` |
 | `on` | string | no | — | Instancia sobre la que llamar un método **no estático**: `#n` (handle) o `Clase@hash`. | `"on": "#12"` |
 | `onNew` | boolean | no | — | Crea una instancia temporal con el constructor sin argumentos y llama el método sobre ella. Alternativa a `on`; no se combina con él. | `"onNew": true` |
+| `construct` | boolean | no | — | Instancia la clase llamando a su `<init>`: `method` = clase completa, `sig` = descriptor del constructor (p. ej. `()V`), `args` = args del constructor. Devuelve el handle de la instancia nueva (con `pin: true` queda fijada para reusarla). | `"construct": true` |
 | `onMain` | boolean | no | — | Ejecuta la llamada en el hilo principal. | `"onMain": true` |
 | `timeoutSeconds` | entero 1–60 | no | 5 (el del agente) | Tiempo máximo de la llamada. | `"timeoutSeconds": 10` |
 | `sig` | string (≤ 600 car.) | no | — | Firma JNI para elegir una sobrecarga, p. ej. `([BII)[B`. Si hay varias sobrecargas y no la das, el error lista las candidatas. | `"sig": "([BII)[B"` |

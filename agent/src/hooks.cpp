@@ -31,6 +31,7 @@
 #include "ivnet.h"
 #include "sslhook.h"
 #include "memwire.h"
+#include "nativemem.h"
 #include "objcopy_jni.h"
 #include "ratelimit.h"
 #include "sig.h"
@@ -815,7 +816,9 @@ void writeObjectArrayText(Ctx& c, WireWriter& w, jobject arr) {
   w.valueString(text, c.maxStr);
 }
 
-// BUFFER_BYTES: bytes restantes (limit - position) de un ByteBuffer o de un ByteBuffer[] (hasta 64), solo campos.
+// BUFFER_BYTES: bytes restantes (limit - position) de un ByteBuffer o de un ByteBuffer[] (hasta 64); emite el tamano
+// total y, por cada buffer que parezca un dex, retiene una copia persistente de sus bytes (retainDex) para rescatar
+// dex de InMemoryDexClassLoader cuyo buffer se libera al volver <init>.
 void writeBufferBytes(Ctx& c, WireWriter& w, int argIdx) {
   SavedStep st;
   if (!readParam(c, argIdx, st)) { w.valueUnreadable(); return; }
@@ -825,8 +828,27 @@ void writeBufferBytes(Ctx& c, WireWriter& w, int argIdx) {
   auto one = [&](jobject bb) {
     jfieldID fl = nullptr, fp = nullptr;
     std::string sl, sp;
-    if (bb && findField(c, bb, "limit", fl, sl) && findField(c, bb, "position", fp, sp) && sl == "I" && sp == "I")
-      total += std::max<jint>(0, c.jni->GetIntField(bb, fl) - c.jni->GetIntField(bb, fp));
+    if (!bb || !findField(c, bb, "limit", fl, sl) || !findField(c, bb, "position", fp, sp) || sl != "I" || sp != "I") return;
+    jint pos = c.jni->GetIntField(bb, fp), lim = c.jni->GetIntField(bb, fl);
+    jint rem = std::max<jint>(0, lim - pos);
+    total += rem;
+    // Capturar los bytes reales del dex EN LA ENTRADA de <init>: InMemoryDexClassLoader libera/GC el buffer al retornar,
+    // asi que se retiene una copia persistente (la halla luego inspector_dex_dump). Solo si parece un dex.
+    if (rem < 8) return;
+    if (void* base = c.jni->GetDirectBufferAddress(bb)) {  // buffer directo: region nativa viva durante la llamada
+      retainDex(reinterpret_cast<const uint8_t*>(base) + pos, static_cast<size_t>(rem));
+      return;
+    }
+    jfieldID fhb = nullptr, foff = nullptr;  // buffer de heap: campo hb (byte[]) + offset, slice [offset+position, +rem)
+    std::string shb, soff;
+    if (!findField(c, bb, "hb", fhb, shb) || shb != "[B" || !findField(c, bb, "offset", foff, soff) || soff != "I") return;
+    jbyteArray hb = static_cast<jbyteArray>(c.jni->GetObjectField(bb, fhb));
+    if (!hb) return;
+    std::vector<jbyte> tmp(static_cast<size_t>(rem));
+    c.jni->GetByteArrayRegion(hb, c.jni->GetIntField(bb, foff) + pos, rem, tmp.data());
+    if (c.jni->ExceptionCheck()) c.jni->ExceptionClear();
+    else retainDex(reinterpret_cast<const uint8_t*>(tmp.data()), static_cast<size_t>(rem));
+    c.jni->DeleteLocalRef(hb);
   };
   if (c.a->params[static_cast<size_t>(argIdx)][0] == '[') {
     jint n = c.jni->GetArrayLength(static_cast<jarray>(o));

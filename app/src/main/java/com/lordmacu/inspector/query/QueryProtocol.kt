@@ -71,6 +71,8 @@ sealed interface QueryRequest {
     data class Pdump(val pkg: String, val pid: Int, val addr: Long, val len: Long) : MemoryQuery
     /** Busca dex en memoria: [all] incluye lo file-backed del sistema/apk; [from]/[to] acotan (to 0 = sin límite); [max] 1..64. */
     data class DexScan(val pkg: String, val all: Boolean, val from: Long, val to: Long, val max: Int) : MemoryQuery
+    /** Bytes (representación DEX) de UNA clase viva; [classSig] = firma JNI `Lcom/foo/Bar;`. Responde {handle,total}. */
+    data class ClassDump(val pkg: String, val classSig: String) : MemoryQuery
     /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
     data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int, val from: Long = 0, val to: Long = 0, val after: Long = 0, val pid: Int? = null) : MemoryQuery
     /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz), [assignableTo] (clase o interfaz), [declares] (nombre de método exacto), [annotated] (tipo de anotación o *, exige inApp) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
@@ -112,7 +114,7 @@ sealed interface QueryRequest {
     data class Get(val pkg: String, val target: String) : ApiQuery
     data class Methods(val pkg: String, val cls: String, val inherited: Boolean) : ApiQuery
     /** [args] = el arreglo JSON sin interpretar; [timeoutMs] ya en 1000..60000. */
-    data class Call(val pkg: String, val target: String, val args: String, val on: String?, val onMain: Boolean, val timeoutMs: Int, val sig: String?, val newInst: Boolean = false, val pin: Boolean = false, val observe: Boolean = false) : ApiQuery
+    data class Call(val pkg: String, val target: String, val args: String, val on: String?, val onMain: Boolean, val timeoutMs: Int, val sig: String?, val newInst: Boolean = false, val pin: Boolean = false, val observe: Boolean = false, val construct: Boolean = false) : ApiQuery
 
     object Apps : QueryRequest
     data class AllowCall(val pkg: String, val on: Boolean) : QueryRequest
@@ -204,6 +206,7 @@ object QueryProtocol {
     private val NATIVE_MODULE = Regex("^[A-Za-z0-9_.+/-]{1,128}$")
     private val METHOD_NAME = Regex("^[A-Za-z0-9_$]{1,128}$")
     private val JNI_RET = Regex("^\\[*([BCDFIJSZ]|L[^;\\s]+;)$")
+    private val CLASS_SIG = Regex("^L[A-Za-z0-9_$/.\\-]{1,300};$")
     private val ADDR_HEX = Regex("^0x[0-9a-fA-F]{1,16}$")
     private val NATIVE_SPEC = Regex("^(0x[0-9a-fA-F]{1,16}|[A-Za-z0-9_.+/-]{1,128}[+]0x[0-9a-fA-F]{1,16})$")
     private val HASH_HEX = Regex("^[0-9a-fA-F]{1,8}$")
@@ -402,6 +405,8 @@ object QueryProtocol {
                 else -> QueryRequest.NativeFind(pkg, hex, mod, max, from.toLong(), to.toLong(), after.toLong(), pidOf(o))
             }
         }
+        // class-dump <pkg> <firma JNI Lcom/foo/Bar;>
+        "class-dump" -> if (p.size != 3) null else if (!CLASS_SIG.matches(p[2])) QueryRequest.Invalid("class-dump: la clase va como firma JNI, p. ej. Lcom/foo/Bar;") else QueryRequest.ClassDump(pkg, p[2])
         // classes <pkg> (--implements <interfaz> | --returns <retorno JNI, p. ej. [B>) [--in-app] [--from n] [--max n]
         "classes" -> opts(p, 2, setOf("--implements", "--returns", "--assignable-to", "--declares", "--annotated", "--name-contains", "--from", "--max"), setOf("--in-app", "--all"))?.let { o ->
             val impl = o["--implements"]; val ret = o["--returns"]; val asg = o["--assignable-to"]; val dec = o["--declares"]; val ann = o["--annotated"]; val nc = o["--name-contains"]
@@ -667,13 +672,13 @@ object QueryProtocol {
         "call" -> if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null else {
             val hasArgs = p.size > 3 && !p[3].startsWith("--")
             val args = if (hasArgs) p[3] else "[]"
-            opts(p, if (hasArgs) 4 else 3, setOf("--on", "--timeout", "--sig"), setOf("--on-main", "--on-new", "--pin", "--observe"))?.let { o ->
+            opts(p, if (hasArgs) 4 else 3, setOf("--on", "--timeout", "--sig"), setOf("--on-main", "--on-new", "--pin", "--observe", "--construct"))?.let { o ->
                 val on = o["--on"]?.takeIf { ON_REF.matches(it) }
                 val secs = if (o["--timeout"] == null) 5 else o["--timeout"]!!.toIntOrNull()?.takeIf { it in 1..60 }
                 val sig = o["--sig"]?.takeIf { it.length <= 600 && noControl(it) }
                 val newInst = "--on-new" in o
                 if (!args.startsWith("[") || args.length > 3500 || (o["--on"] != null && on == null) || secs == null || (o["--sig"] != null && sig == null)) null
-                else QueryRequest.Call(pkg, p[2], args, on, "--on-main" in o, secs * 1000, sig, newInst, "--pin" in o, "--observe" in o)
+                else QueryRequest.Call(pkg, p[2], args, on, "--on-main" in o, secs * 1000, sig, newInst, "--pin" in o, "--observe" in o, "--construct" in o)
             }
         }
         else -> null

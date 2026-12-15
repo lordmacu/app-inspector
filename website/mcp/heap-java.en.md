@@ -344,6 +344,33 @@ What it is for: preventing the GC from collecting a handle between calls (or rel
 
 ---
 
+## `inspector_class_dump` — Dump ONE live class to the PC
+
+What it is for: downloading the bytes of a single already-loaded class by name (even if obfuscated or coming from a dex decrypted in memory), without fishing out the whole dex. The output is the **DEX representation** of the class (open it with jadx/baksmali), not a JVM `.class`. It needs the class already loaded, a rooted device and an agent for which JVMTI grants class retransformation; unmodifiable classes fail.
+
+| | |
+|---|---|
+| **Permission** | None |
+| **In `--read-only`** | Available |
+
+### Parameters
+
+| Parameter | Type | Required | Default | Description | Example |
+|---|---|---|---|---|---|
+| `pkg` | string | yes | — | App package. | `"pkg": "com.example.app"` |
+| `class` | string | yes | — | Dotted class name (inner classes with `$`). | `"class": "com.foo.Bar"` |
+| `outDir` | string | yes | — | PC directory (relative, without `..`) where `<Class>.dex` is saved; existing files are not overwritten. | `"outDir": "dex-out"` |
+
+### Examples
+
+```json
+{ "pkg": "com.example.app", "class": "com.foo.Bar", "outDir": "dex-out" }
+```
+
+Returns `{path, total, sha256}` without the bytes.
+
+---
+
 ## `inspector_dex_dump` — Dump in-memory dex to the PC
 
 What it is for: when a packer decrypts the code in memory, it finds those dex files (including anonymous ones and those of `InMemoryDexClassLoader`) and downloads them to the PC so you can open them with jadx.
@@ -389,6 +416,7 @@ Returns `{files:[{path, address, size, version, checksumOk, sha256, region}], sk
 ### Notes and limits
 
 - Caps per call: 64 dex and 256 MiB (`truncated: true`). Slow in large processes: it cuts at 512 MiB / 15 s per page.
+- Dex loaded by `InMemoryDexClassLoader` are **captured at load time** (with the app launched with trace, via the `dex.load` hook): the agent retains a copy of the bytes as soon as the constructor is entered, so you recover them even if the packer frees the `ByteBuffer` or wipes its header right after defining the classes. The retained copy is bounded (32 dex / 256 MiB, it frees the oldest). Launch with trace, and relaunch the app if you changed the agent.
 - It does not overwrite files: existing ones go to `skipped`. If memory changed between the scan and the read, the file is deleted (`skipped` with `changed: true`). `cdex` files are reported but not downloaded.
 - `outDir` is relative to the current directory.
 - Warning: a dex can contain secrets (keys, URLs, tokens). Treat it as sensitive.

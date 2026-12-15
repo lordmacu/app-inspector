@@ -496,6 +496,31 @@ Returns the total allocations and bytes, the most frequent classes and the sites
 
 ---
 
+## `ctl class-dump` — Dump a live class (byte[] handle)
+
+What it is for: asking the agent for the bytes (DEX representation, not `.class`) of ONE loaded class; it answers `{handle,total}` and the bytes are read with `ctl read` through that handle. To download them straight to the PC use `inspector_class_dump`.
+
+| | |
+|---|---|
+| **Syntax** | `tools\ctl.ps1 class-dump <pkg> <JNI signature>` |
+| **Permission** | None |
+| **MCP equivalent** | [`inspector_class_dump`](../mcp/heap-java.md) |
+
+### Arguments and options
+
+| Argument / option | Required | Default | Description | Example |
+|---|---|---|---|---|
+| `<pkg>` | yes | — | App package. | `com.example.app` |
+| `<JNI signature>` | yes | — | Class as a JNI signature. | `Lcom/foo/Bar;` |
+
+### Examples
+
+```powershell
+tools\ctl.ps1 class-dump com.example.app Lcom/foo/Bar;
+```
+
+---
+
 ## `ctl dex-scan` — Search for dex files in memory
 
 What it is for: finding dex files loaded in the process memory (for example those decrypted at runtime by a packer): it looks for the `dex` signature with a valid header.

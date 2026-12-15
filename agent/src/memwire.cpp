@@ -82,6 +82,7 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
       out.max = lim;
       break;
     }
+    case CMD_CLASS_DUMP: ok = r.str(out.classSig, kMaxSig) && !out.classSig.empty(); break;
     case CMD_DEX_SCAN: {  // max = tope de dex (1..64), all = flags bit0, addrFrom/addrTo
       uint16_t m = 0;
       uint8_t fl = 0;

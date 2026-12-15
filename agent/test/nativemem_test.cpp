@@ -56,3 +56,36 @@ TEST_CASE("findInBuffer") {
   CHECK(findInBuffer("abc", "").empty());
   CHECK(findInBuffer(std::string_view("a\0b\0", 4), std::string_view("\0b", 2)) == Offs{1});  // bytes nulos
 }
+
+static std::vector<uint8_t> dexHdr(const char* magic) {  // 8 bytes: magic (7) + NUL
+  std::vector<uint8_t> v(magic, magic + 7);
+  v.push_back(0);
+  return v;
+}
+TEST_CASE("isDexMagic: reconoce dex 035..041 y cdex, rechaza lo demas") {
+  CHECK(isDexMagic(dexHdr("dex\n035").data(), 8));
+  CHECK(isDexMagic(dexHdr("dex\n041").data(), 8));
+  CHECK(isDexMagic(dexHdr("cdex001").data(), 8));
+  CHECK_FALSE(isDexMagic(dexHdr("dex\n034").data(), 8));  // version fuera de rango
+  CHECK_FALSE(isDexMagic(dexHdr("dex\n042").data(), 8));
+  CHECK_FALSE(isDexMagic(dexHdr("dey\n035").data(), 8));  // magic ajeno
+  const uint8_t eight[8] = {0};
+  CHECK_FALSE(isDexMagic(eight, 8));                      // los 8 bytes nulos de EventScenario no son dex
+  CHECK_FALSE(isDexMagic(dexHdr("dex\n035").data(), 7));  // menos de 8 bytes
+}
+TEST_CASE("retainDex: retiene solo dex, acota por cantidad y libera") {
+  retainDexResetForTest();
+  auto dex = dexHdr("dex\n035");  // magic valido (el header completo lo revalida el escaner, no retainDex)
+  CHECK(retainDex(dex.data(), dex.size()) != 0);
+  CHECK(retainedDexCount() == 1);
+  CHECK(retainedDexBytes() == 8);
+  const uint8_t eight[8] = {0};
+  CHECK(retainDex(eight, 8) == 0);     // no es dex: no retiene
+  CHECK(retainDex(dex.data(), 4) == 0);  // menos de 8: no retiene
+  CHECK(retainedDexCount() == 1);
+  for (int i = 0; i < 40; i++) retainDex(dex.data(), dex.size());  // pasa del tope de 32
+  CHECK(retainedDexCount() == 32);
+  CHECK(retainedDexBytes() == 32 * 8);
+  retainDexResetForTest();
+  CHECK(retainedDexCount() == 0);
+}

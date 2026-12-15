@@ -13,7 +13,7 @@ import path from 'node:path';
 import { annotateBytes } from './render.js';
 import { withRecompute } from './cryptoops.js';
 import os from 'node:os';
-import { stat, readFile } from 'node:fs/promises';
+import { stat, readFile, mkdir } from 'node:fs/promises';
 import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, armAndLaunch, readToFile, dexDump } from './ops.js';
 import { InspectorError, listDevices, query, verifyPeer, pullDeviceFile } from './transport.js';
 import { prepareDevice, stopApp } from './prepare.js';
@@ -63,7 +63,7 @@ const DEREF = z.string().regex(new RegExp(`^${DEREF_SPEC}(?:,${DEREF_SPEC}){0,15
 const TOKEN = z.string().regex(/^\d+:hwbp-\d+\.ndjson$/).describe('token de inspector_native_hwbp_watch');
 const armTool = (a, ctx) => {
   if (ctx.readOnly) throw usage('inspector_launch con captures no está disponible en modo solo lectura');
-  return armAndLaunch((r) => send(ctx, r), a.pkg, { captures: a.captures, resetCaptures: a.resetCaptures, launch: { trace: a.trace, main: a.main, nativeTls: a.nativeTls, late: a.late }, waitSeconds: a.wait === false ? undefined : (a.waitSeconds ?? 30) });
+  return armAndLaunch((r) => send(ctx, r), a.pkg, { captures: a.captures, resetCaptures: a.resetCaptures, launch: { trace: a.trace, main: a.main, nativeTls: a.nativeTls, late: a.late, procs: a.procs }, waitSeconds: a.wait === false ? undefined : (a.waitSeconds ?? 30) });
 };
 // Preset de capturas (#1 crypto): arma las primitivas JCA de un tiro para leerlas con inspector_capture action:"ops".
 // depth 2 alcanza SecretKeySpec.key / (GCM|Iv)ParameterSpec.iv en el arg de init; this da el algoritmo, ret la salida; el stack (default) da el llamador.
@@ -836,6 +836,25 @@ export function toolDefinitions({ readOnly = false } = {}) {
         const serial = await ctx.getSerial(); // una vez: si otra petición cambia de dispositivo, el dump sigue en este
         return dexDump((r) => send(ctx, { ...r, serial, timeoutMs: 120_000 }), a.pkg, a.outDir, { all: a.all, from: a.from, to: a.to, list: a.list });
       }),
+    def('inspector_class_dump', 'Volcar UNA clase viva al PC',
+      'Baja al PC los bytes de UNA clase Java cargada, por nombre, aunque esté ofuscada o venga de un dex descifrado en memoria (complementa inspector_dex_dump, que baja dex enteros: esto da una sola clase al instante). Usa JVMTI (RetransformClasses + ClassFileLoadHook) sin modificar la clase. IMPORTANTE: la salida es la REPRESENTACIÓN DEX de la clase (abrible con jadx/baksmali), NO un .class de JVM. Requiere la clase YA cargada en la app (si no, error), un dispositivo con root y un agente que conceda can_retransform_classes (si el JVMTI del attach no la concede, responde error de capacidad); las clases no modificables fallan cerrado. Guarda outDir/<Clase>.dex (no pisa archivos existentes). Devuelve {path, total, sha256} SIN los bytes. AVISO: puede contener secretos (claves, URLs). Solo lectura (no exige permiso).',
+      { pkg,
+        class: z.string().regex(/^[A-Za-z0-9_$.\-]{1,300}$/).describe('Nombre de la clase con puntos, p. ej. com.foo.Bar (o a.b.c para ofuscadas; los internos con $)'),
+        outDir: z.string().min(1).describe('Directorio del PC (relativo, sin ..) donde guardar <Clase>.dex') }, RO,
+      async (a, ctx) => {
+        const serial = await ctx.getSerial();
+        const ask = (r) => send(ctx, { ...r, serial, timeoutMs: 60_000 });
+        const file = path.join(a.outDir, `${a.class.split('.').pop().replace(/[^A-Za-z0-9_$-]/g, '_') || 'class'}.dex`);
+        safeOutPath(file, 'inspector_class_dump outDir');
+        await mkdir(path.dirname(file), { recursive: true });
+        const { handle } = await ask(ops.classDump(a.pkg, a.class));
+        try {
+          const r = await readToFile(ask, a.pkg, handle, file);
+          return { path: r.path, total: r.total, sha256: r.sha256 };
+        } finally {
+          await ask(ops.pin(a.pkg, handle, false)).catch(() => {}); // suelta el byte[] fijado
+        }
+      }),
     def('inspector_classes', 'Listar clases por interfaz o forma',
       'Enumera clases CARGADAS (incl. ofuscadas) que implementan una interfaz (implements, p. ej. "okhttp3.Interceptor") o que declaran un método armable con un retorno JNI dado (returns, p. ej. "[B" = byte[], "Ljava/lang/String;"). Da EXACTAMENTE uno de implements/returns/assignableTo/declares/annotated/all (all: vuelca TODAS las clases del classloader de la app con sus métodos, sin filtro, forzando inApp; para apps packeadas donde las clases reales solo existen tras descifrar) (assignableTo: subclases de una clase o interfaz, p. ej. "android.app.Activity"; declares: nombre de método exacto, sin clase, p. ej. "mkSumStrings": qué clases de la app lo declaran, útil porque R8 repite nombres cortos entre paquetes; incluye métodos sin argumentos, excluye <init> y nativos y, si hay nativos con ese nombre, la respuesta trae nativeSkipped: no se arman por breakpoint, usa native_hook; annotated: filtro por subcadena del tipo de anotación, p. ej. "retrofit2.http." o "SerializedName", o "*"; exige inApp; mira clase, método, campo y parámetro por reflexión (solo anotaciones de retención RUNTIME; OJO, no es lectura pura: ART resuelve los valores de las anotaciones de TODAS las clases de la app al leerlas, así que un valor enum o Class inicializa ese tipo y corre su <clinit>, código de la app; la respuesta lo avisa en note) y devuelve por clase annotations:[{member, kind (class|method|field|parameter), text}] y en methods los métodos anotados, que se pueden pasar a capture; las entradas kind omitted/incomplete/error NO son coincidencias sino avisos: omitted = se recortó por tamaño, incomplete = el escaneo de esa clase no terminó por plazo, error = la reflexión falló en esa clase (p. ej. dependencia ausente) y no se pudo inspeccionar; no cuentan en total). inApp limita al classloader de la app (excluye el framework, incluye código reubicado por shading). Devuelve {total, truncated, scannedTo, classes:[{class, super, interfaces, methods:[{name, sig}]}]} con la firma JNI real y el descriptor completo de cada método (para fijar sobrecargas al capturar). Solo lectura; pagina con from (máx. 500 por página). Sirve para NOMBRAR al firmador ofuscado y luego capturarlo.',
       {
@@ -865,6 +884,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         wait: z.boolean().optional().describe('esperar a que la app quede grabando (sesión viva nueva) antes de responder; por defecto false'),
         waitSeconds: z.number().int().min(1).max(120).optional().describe('plazo de wait en segundos (por defecto 30, máx. 120)'), main: z.boolean().optional().describe('incluir el hilo principal (UI) en la traza; por defecto no, para no saturar la app'), nativeTls: z.boolean().optional().describe('captura TLS nativo/BoringSSL de la app; por defecto no, usa inline-hook'),
         late: z.boolean().optional().describe('adjunta a la app YA abierta y asentada SIN relanzarla (evita el crash del splash en apps anti-tamper, packer tipo SecNeo/DexHelper); automático si se detecta un packer. Abre la app y déjala quieta (p. ej. en el login) ANTES de llamar; con captures no graba el arranque'),
+        procs: z.string().optional().describe('además del principal, adjunta la traza a estos procesos hijo de la app (nombre COMPLETO, p. ej. "com.fylmotv2:catalog"), separados por coma, hasta 8. El daemon los vigila y les inyecta el agente cuando spawnean (incluso al dar Play). No lo atiende late=true'),
         captures: z.array(z.object({ method: z.string().min(3).max(200), sig: z.string().min(1).max(128).optional(), depth: z.number().int().min(1).max(8).optional(),
           this: z.boolean().optional(), args: z.boolean().optional(), ret: z.boolean().optional(), rate: z.number().int().min(1).max(1000).optional() })).min(1).max(16).optional()
           .describe('arma estas capturas (como inspector_capture set) ANTES de relanzar, para capturar el arranque; wait pasa a true por defecto; se para al primer error sin relanzar; no en --read-only. Devuelve {steps:[{method,applied,state,reason}], cleared, launched, launch:{ready,sessionId,pid}}'),
@@ -873,7 +893,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
       (a, ctx) => {
         const caps = [...(a.preset ? CAPTURE_PRESETS[a.preset] : []), ...(a.captures ?? [])];
         return caps.length ? armTool({ ...a, captures: caps }, ctx)
-          : launchAndWait((r) => send(ctx, r), a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls, late: a.late }, a.wait ? (a.waitSeconds ?? 30) : undefined);
+          : launchAndWait((r) => send(ctx, r), a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls, late: a.late, procs: a.procs }, a.wait ? (a.waitSeconds ?? 30) : undefined);
       }),
     def('inspector_analyze', 'Analizar la app (instalar + habilitar + lanzar + experto)',
       'Empieza a analizar una app: la relanza con traza (como inspector_launch) y PROVISIONA el subagente `inspector-experto` (lo copia a .claude/agents/ si falta) para que guíe qué herramientas del inspector usar. Con apkPath, ANTES de lanzar lee el paquete del APK (aapt2), lo instala si falta (adb install -r) y lo habilita en el Inspector (requiere root; reintenta el launch si la allowlist se pisa). Da apkPath o pkg. Devuelve {pkg, justInstalled (true solo si se instaló en esta llamada), enabled, started, ready, sessionId, pid, helper, directive}. No corre una batería (aún).',
@@ -954,12 +974,13 @@ export function toolDefinitions({ readOnly = false } = {}) {
       'EJECUTA un método de la app (requiere "Permitir llamar" en el Inspector) y devuelve {status, value, handle, exception, ms}. args es un arreglo JSON (objeto vivo: {ref:"#n"}; arreglos: {bytes:"<base64>"} | {hex:"…"} → byte[], {ints:[…]} → int[], {longs:[…]} → long[], {strings:[…]} → String[]); on = #n o Clase@hash para instancia; onNew crea una instancia temporal con el constructor sin argumentos (alternativa a on para métodos de instancia).',
       {
         pkg, method: z.string().min(1).describe('Clase.método'), args: z.array(z.any()).refine((x) => JSON.stringify(x).length <= 3500, 'args: máx. 3500 caracteres en JSON').optional(), on: z.string().optional(),
-        onNew: z.boolean().optional().describe('crea una instancia nueva de la clase (constructor sin args) y llama el método sobre ella'),
+        onNew: z.boolean().optional().describe('crea una instancia nueva de la clase (constructor sin args) y llama el método sobre ella; si el método no devuelve objeto, handle = la instancia nueva (pin:true para reusarla)'),
+        construct: z.boolean().optional().describe('instancia la clase llamando a su <init>; method = clase, sig = descriptor del ctor p. ej. ()V, args = args del ctor; devuelve el handle de la instancia nueva (pineala con pin:true para reusarla)'),
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
         sig: z.string().max(600).optional().describe('firma JNI para elegir una sobrecarga, p. ej. ([BII)[B; si hay varias y no se da, el error lista las candidatas'),
         observe: z.boolean().optional().describe('dispara las capturas armadas DENTRO de la llamada (nunca breakpoints ni reglas); la respuesta suma captures (≤50: id, method, phase, summary), ops (agrupadas como inspector_capture ops), filtered (solo las del hilo de la llamada) y capturesComplete. Arma antes con inspector_capture set; una captura de predicado puede auto-apagarse si el método es muy caliente'),
         pin: z.boolean().optional().describe('fija el objeto devuelto (su handle) para que el GC no lo recolecte entre llamadas; se suelta con inspector_pin unpin'),
-      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, pin: a.pin, observe: a.observe, timeout: a.timeoutSeconds, sig: a.sig }))),
+      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, construct: a.construct, onMain: a.onMain, pin: a.pin, observe: a.observe, timeout: a.timeoutSeconds, sig: a.sig }))),
     def('inspector_webview', 'WebView: depuración, red y JS',
       'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, type, timestamp, status, mimeType, finished, encodedDataLength} de la página); source (lista los scripts JS de la página {scriptId, url, length}; con script=scriptId o subcadena de url vuelca su fuente con Debugger.getScriptSource —útil para leer el JS minificado del reproductor—, y con out=<archivo.js> la escribe en el PC en vez de recortarla); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la más reciente (la primera de /json/list). Sesión CDP reutilizada entre llamadas. Límite de concurrencia: un eval que vence (~30 s) evicciona la sesión compartida y puede truncar una captura network concurrente sobre la misma página (datos parciales, sin crash ni fuga).',
       {

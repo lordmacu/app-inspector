@@ -177,7 +177,7 @@ Ese `.bin` es lo que se abre en Ghidra. La app de prueba no empaqueta ninguna `.
 - El proceso suele traer anti-tamper: lanzar con cuidado (mira [anti-tamper-late](anti-tamper-late.md)).
 
 **Qué recuperar y con qué.**
-1. El dex descifrado: `inspector_dex_dump` (lee la memoria del proceso, incluidas regiones anónimas) y jadx. Vuelca cuando el código ya se ejecutó: el packer lo descifra al arrancar o bajo demanda, y algunos lo vuelven a cifrar. Si no aparece, provoca la funcionalidad y vuelve a listar.
+1. El dex descifrado: `inspector_dex_dump` (lee la memoria del proceso, incluidas regiones anónimas) y jadx. Vuelca cuando el código ya se ejecutó: el packer lo descifra al arrancar o bajo demanda, y algunos lo vuelven a cifrar. Si no aparece, provoca la funcionalidad y vuelve a listar. Con la app **lanzada con traza**, el inspector además captura una copia del dex en el **instante en que se carga** por `InMemoryDexClassLoader` (hook `dex.load`): así lo rescatas aunque el packer libere el `ByteBuffer` o le borre la cabecera justo después de definir las clases, porque la copia retenida conserva los bytes originales.
 2. La `.so` descifrada: `inspector_modules` para base y tamaño, `inspector_native_dump` para volcar.
 3. Con el código en claro, el resto del método es el habitual: buscar la cripto con [cripto-en-memoria](cripto-en-memoria.md) y [memoria nativa](../mcp/memoria-nativa.md).
 

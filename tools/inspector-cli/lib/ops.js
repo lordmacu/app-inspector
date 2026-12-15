@@ -62,7 +62,8 @@ export const unavailableOf = (e, line = '') => {
 // Solo get/methods/call/find-value tienen gramática propia; el resto va por `raw`.
 export const ops = {
   apps: () => ({ line: 'apps' }),
-  launch: (pkg, { trace = false, main = false, nativeTls = false, late = false } = {}) => ({ ...line('launch', pkg, trace ? '1' : '0', main ? '1' : undefined, nativeTls && 'nativetls=1', late && 'late=1'), timeoutMs: 120_000 }),
+  // Orden de tokens tras el trace (ver InspectorDaemon.handle): [main], [procs=a,b], [nativetls=1], [late=1].
+  launch: (pkg, { trace = false, main = false, nativeTls = false, late = false, procs } = {}) => ({ ...line('launch', pkg, trace ? '1' : '0', main ? '1' : undefined, procs && `procs=${Array.isArray(procs) ? procs.join(',') : procs}`, nativeTls && 'nativetls=1', late && 'late=1'), timeoutMs: 120_000 }),
   reconnect: (pkg, pid) => ({ ...line('reconnect', pkg, String(pid)), timeoutMs: 120_000 }),
   // Solo lectura del data dir de la app (con root vía el daemon): prefs = lista o un XML parseado; readFile = bytes por rango.
   prefs: (pkg, name) => line('prefs', pkg, name),
@@ -105,6 +106,11 @@ export const ops = {
   // El .bin queda en el device (devicePath); el PC lo baja con pullDeviceFile.
   pdump: (pkg, address, length, o = {}) => line('pdump', pkg, address, String(length), opt('pid', pidArg(o.pid))),
   nativeFind: (pkg, pattern, o = {}) => line('native-find', pkg, pattern, o.text && '--text', opt('module', o.module), opt('max', o.max), opt('from', o.from), opt('to', o.to), opt('after', o.after), opt('pid', pidArg(o.pid))),
+  // Bytes (representación DEX) de UNA clase viva; `cls` con puntos (com.foo.Bar) -> firma JNI Lcom/foo/Bar;. Responde {handle,total}.
+  classDump: (pkg, cls) => {
+    if (!/^[A-Za-z0-9_$.\-]{1,300}$/.test(cls ?? '')) throw new InspectorError(`class-dump: nombre de clase no válido (${cls}); usa com.foo.Bar`, 2);
+    return line('class-dump', pkg, `L${cls.replace(/\./g, '/')};`);
+  },
   // Enumera clases cargadas por interfaz (implements) o por retorno JNI (returns); inApp limita al classloader de la app.
   classes: (pkg, o = {}) => line('classes', pkg, opt('implements', o.implements), opt('returns', o.returns), opt('assignable-to', o.assignableTo), opt('declares', o.declares), opt('annotated', o.annotated), opt('name-contains', o.nameContains), o.all && '--all', o.inApp && '--in-app', opt('from', o.from), opt('max', o.max)),
   // Ganchos nativos: `loc` = patrón hex, `0xADDR` o `+0xOFF`; dump = `x0:32,...`. SET necesita «Permitir intervenir».
@@ -169,7 +175,7 @@ export const ops = {
     line('capture-ops', pkg, '--session', String(session), opt('method', method), opt('after', after), opt('limit', limit), bytes && '--bytes'),
   captureGet: (pkg, id, session = 'live') => line('capture-get', pkg, String(id), '--session', String(session)),
   call: (pkg, method, argsJson = '[]', o = {}) => ({
-    ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', o.pin && '--pin', opt('timeout', o.timeout), opt('sig', o.sig), o.observe && '--observe'),
+    ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.construct && '--construct',o.onMain && '--on-main', o.pin && '--pin', opt('timeout', o.timeout), opt('sig', o.sig), o.observe && '--observe'),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s
   }),
   // `all` = origen + texto en el heap + capturas + estado (ruling a); los nombres de las partes son provisionales: lo no soportado sale como unavailable

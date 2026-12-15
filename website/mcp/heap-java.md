@@ -344,6 +344,33 @@ Para qué sirve: evitar que el GC recolecte un handle entre llamadas (o soltarlo
 
 ---
 
+## `inspector_class_dump` — Volcar UNA clase viva al PC
+
+Para qué sirve: bajar los bytes de una sola clase ya cargada, por nombre (aunque esté ofuscada o venga de un dex descifrado en memoria), sin pescar el dex entero. La salida es la **representación DEX** de la clase (se abre con jadx/baksmali), no un `.class` de JVM. Requiere la clase ya cargada, un dispositivo con root y un agente al que JVMTI conceda retransformar clases; las clases no modificables fallan.
+
+| | |
+|---|---|
+| **Permiso** | Ninguno |
+| **En `--read-only`** | Disponible |
+
+### Parámetros
+
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `class` | string | sí | — | Nombre de la clase con puntos (internas con `$`). | `"class": "com.foo.Bar"` |
+| `outDir` | string | sí | — | Directorio del PC (relativo, sin `..`) donde se guarda `<Clase>.dex`; no pisa archivos. | `"outDir": "dex-out"` |
+
+### Ejemplos
+
+```json
+{ "pkg": "com.example.app", "class": "com.foo.Bar", "outDir": "dex-out" }
+```
+
+Devuelve `{path, total, sha256}` sin los bytes.
+
+---
+
 ## `inspector_dex_dump` — Volcar dex en memoria al PC
 
 Para qué sirve: cuando un packer descifra el código en memoria, busca esos archivos dex (incluidos los anónimos y los de `InMemoryDexClassLoader`) y los baja al PC para abrirlos con jadx.
@@ -389,6 +416,7 @@ Devuelve `{files:[{path, address, size, version, checksumOk, sha256, region}], s
 ### Notas y límites
 
 - Topes por llamada: 64 dex y 256 MiB (`truncated: true`). Lento en procesos grandes: corta a 512 MiB / 15 s por página.
+- Los dex de `InMemoryDexClassLoader` se **capturan en el instante de la carga** (con la app lanzada con traza, por el hook `dex.load`): el agente retiene una copia de los bytes nada más entrar el constructor, así que los rescatas aunque el packer libere el `ByteBuffer` o le borre la cabecera justo después de definir las clases. La copia retenida está acotada (32 dex / 256 MiB, libera la más vieja). Lánzalo con traza y relanza la app si cambiaste de agente.
 - No pisa archivos: los existentes van a `skipped`. Si la memoria cambió entre el escaneo y la lectura, el archivo se borra (`skipped` con `changed: true`). Los `cdex` se informan pero no se bajan.
 - `outDir` es relativo al directorio actual.
 - Aviso: un dex puede contener secretos (claves, URLs, tokens). Trátalo como sensible.

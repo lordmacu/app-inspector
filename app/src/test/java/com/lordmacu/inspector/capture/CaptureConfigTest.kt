@@ -14,6 +14,14 @@ class CaptureConfigTest {
         )
     }
 
+    @Test fun hookMatchesFallsBackToCaseInsensitiveSubstring() {
+        val h = "cap.RealBufferedSink_1.write.h0123456789abcdef"
+        assertTrue(CaptureConfig.hookMatches(h, "bufferedsink"))
+        assertTrue(CaptureConfig.hookMatches(h, "BufferedSink_1.wri"))
+        assertTrue(CaptureConfig.hookMatches(h, "write"))  // comportamiento previo intacto
+        assertFalse(CaptureConfig.hookMatches(h, "Otro"))
+    }
+
     @Test fun offAddsOff() {
         assertTrue(base.copy(on = false).defaultLine().endsWith(",rafaga=1000,off"))
         assertFalse(base.defaultLine().contains("off"))

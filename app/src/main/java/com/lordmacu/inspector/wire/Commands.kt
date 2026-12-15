@@ -62,6 +62,12 @@ object Commands {
         return mem(0xA5, reqId, le(2) { putShort(max.toShort()) } + byteArrayOf(if (all) 1 else 0) + le(16) { putLong(from); putLong(to) })
     }
 
+    /** CLASS_DUMP (0xA6): bytes de UNA clase viva por firma JNI [classSig] (`Lcom/foo/Bar;`); responde REPLY_STATUS con count = total y message = handle del byte[] fijado. */
+    fun classDump(reqId: Int, classSig: String): ByteArray {
+        require(classSig.isNotEmpty()) { "classSig vacío" }
+        return mem(0xA6, reqId, str(classSig))
+    }
+
     /** CLASSES (0xA4): enumera clases por interfaz ([mode] 0, [query] = nombre con puntos) por retorno JNI ([mode] 1, [query] p. ej. "[B") o por clase/interfaz asignable ([mode] 2, nombre con puntos) o por método declarado ([mode] 3, nombre exacto); [inApp] limita al classloader de la app; [from] índice de paginación; [limit] 1..500. */
     fun classes(reqId: Int, mode: Int, query: String, inApp: Boolean, from: Int, limit: Int): ByteArray {
         require(mode in 0..6) { "mode fuera de rango: $mode" }
@@ -231,10 +237,10 @@ object Commands {
     /** CALL: [timeoutMs] se recorta a 0..60000 (0 = el del agente). [handle] = receptor (0 si [static]). */
     fun call(
         reqId: Int, onMain: Boolean, static: Boolean, classSig: String, method: String, sig: String, handle: Long, timeoutMs: Int,
-        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false, observe: Boolean = false,
+        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false, observe: Boolean = false, construct: Boolean = false,
     ): ByteArray {
         require(args.size <= MAX_CALL_ARGS) { "demasiados argumentos: ${args.size}" }
-        val flags = (if (onMain) 1 else 0) or (if (static) 2 else 0) or (if (newInst) 4 else 0) or (if (pin) 8 else 0) or (if (observe) 16 else 0)
+        val flags = (if (onMain) 1 else 0) or (if (static) 2 else 0) or (if (newInst) 4 else 0) or (if (pin) 8 else 0) or (if (observe) 16 else 0) or (if (construct) 32 else 0)
         val vals = ByteArrayOutputStream().also { o -> args.forEach { InputValueCodec.encode(it, o) } }.toByteArray()
         return api(0x97, reqId, byteArrayOf(flags.toByte()) + apiStr(classSig) + apiStr(method) + apiStr(sig) +
             le(12) { putLong(handle); putInt(timeoutMs.coerceIn(0, MAX_CALL_TIMEOUT_MS)) } + byteArrayOf(args.size.toByte()) + vals)

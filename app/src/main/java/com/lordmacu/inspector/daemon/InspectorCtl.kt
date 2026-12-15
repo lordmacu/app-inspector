@@ -77,7 +77,7 @@ object InspectorCtl {
             "sessions" -> if (args.size == 2) query("sessions ${args[1]}") else usage()
             "anaperf" -> if (args.size == 2) query("anaperf ${args[1]}") else usage()
             // Memoria: la validación fina (opciones, rangos) la hace el servidor. Un comando ocupa una conexión hasta 60 s; alloc, además su ventana.
-            "modules", "native-read", "native-find", "native-hwbp", "native-hwbp-watch", "native-hwbp-poll", "native-hwbp-stop", "native-hwbp-resume", "pcap", "pdump", "dex-scan", "classes", "heap-histo", "heap", "object", "referrers", "pin", "unpin", "statics", "heap-text", "capture", "captures", "capture-ops", "capture-get" ->
+            "modules", "native-read", "native-find", "native-hwbp", "native-hwbp-watch", "native-hwbp-poll", "native-hwbp-stop", "native-hwbp-resume", "pcap", "pdump", "dex-scan", "class-dump", "classes", "heap-histo", "heap", "object", "referrers", "pin", "unpin", "statics", "heap-text", "capture", "captures", "capture-ops", "capture-get" ->
                 if (args.size >= 2) query(args.joinToString(" "), 90_000) else usage()
             // Ganchos nativos (inline-hook): set engancha por patrón/dirección, list y clear gestionan las ranuras. SET necesita «Permitir intervenir».
             "native-hook" -> if (args.size >= 3) {

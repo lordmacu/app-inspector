@@ -42,6 +42,7 @@ What it is for: runs an app method inside its process and returns its result. Us
 | `args` | JSON array | no | `[]` | Arguments. Max. 3500 characters when serialized. Live object: `{"ref":"#n"}` or `{"ref":"Clase@hash"}`. Literal arrays: `{"bytes":"<base64>"}` or `{"hex":"…"}` → `byte[]`; `{"ints":[…]}` → `int[]`; `{"longs":[…]}` → `long[]`; `{"strings":[…]}` → `String[]`. | `"args": ["hola", {"hex": "68656c6c6f"}]` |
 | `on` | string | no | — | Instance on which to call a **non-static** method: `#n` (handle) or `Clase@hash`. | `"on": "#12"` |
 | `onNew` | boolean | no | — | Creates a temporary instance with the no-argument constructor and calls the method on it. Alternative to `on`; it cannot be combined with it. | `"onNew": true` |
+| `construct` | boolean | no | — | Instantiates the class by calling its `<init>`: `method` = full class name, `sig` = constructor descriptor (e.g. `()V`), `args` = constructor args. Returns the new instance's handle (with `pin: true` it stays pinned for reuse). | `"construct": true` |
 | `onMain` | boolean | no | — | Runs the call on the main thread. | `"onMain": true` |
 | `timeoutSeconds` | integer 1–60 | no | 5 (the agent's) | Maximum time for the call. | `"timeoutSeconds": 10` |
 | `sig` | string (≤ 600 chars.) | no | — | JNI signature to choose an overload, e.g. `([BII)[B`. If there are several overloads and you don't give it, the error lists the candidates. | `"sig": "([BII)[B"` |

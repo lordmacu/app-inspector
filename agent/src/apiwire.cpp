@@ -63,7 +63,7 @@ bool parseApiCmd(uint8_t type, const uint8_t* p, size_t n, ApiCmd& out) {
     if (!r.str(c.classSig, true) || !r.num(c.flags) || c.flags > API_INHERITED) return false;
   } else {
     uint8_t nargs;
-    if (!r.num(c.flags) || (c.flags & ~(API_ON_MAIN | API_STATIC | API_NEW_INST | API_PIN | API_OBSERVE)) || !r.str(c.classSig, true) || !r.str(c.method, true) ||
+    if (!r.num(c.flags) || (c.flags & ~(API_ON_MAIN | API_STATIC | API_NEW_INST | API_PIN | API_OBSERVE | API_CONSTRUCT)) || !r.str(c.classSig, true) || !r.str(c.method, true) ||
         !r.str(c.sig, true) || !r.num(c.handle) || !r.num(c.timeoutMs) || c.timeoutMs > kMaxCallTimeoutMs ||
         !r.num(nargs) || nargs > kMaxApiArgs) return false;
     for (uint8_t i = 0; i < nargs; i++) {  // nargs <= 32: reservar no depende del cuerpo

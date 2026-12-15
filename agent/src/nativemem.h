@@ -26,6 +26,20 @@ std::vector<size_t> findInBuffer(std::string_view hay, std::string_view needle);
 // acaba de leer: ninguno es un hallazgo.
 bool isScanSelfHit(uint64_t a, const void* pat, const void* buf, size_t n);
 
+// Puro: true si [h, h+n) empieza con el magic de un dex (dex\n035..041) o cdex. n < 8 = false.
+bool isDexMagic(const uint8_t* h, size_t n);
+// Copia [data, data+len) a una region anonima PERSISTENTE (mmap, page-aligned) que SOBREVIVE al hook, para que
+// inspector_dex_dump la halle despues: el ByteBuffer de InMemoryDexClassLoader se libera/GC al volver <init>, asi que
+// hay que capturar los bytes en el instante de la carga. Acotado: a lo sumo kRetainMaxDex regiones y kRetainCapBytes en
+// total; al pasarse libera (munmap) la MAS VIEJA (nunca la recien agregada). Thread-safe. No retiene si len<8, el magic
+// no es de dex, o el mmap falla. Devuelve la direccion retenida (0 si no retuvo).
+uint64_t retainDex(const uint8_t* data, size_t len);
+#ifdef INSPECTOR_TESTING
+size_t retainedDexCount();
+uint64_t retainedDexBytes();
+void retainDexResetForTest();
+#endif
+
 struct NativeHit {
   uint64_t addr;
   uint8_t patOff;            // posicion del patron dentro de ctx

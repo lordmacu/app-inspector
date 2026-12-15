@@ -496,6 +496,31 @@ Sale el total de asignaciones y bytes, las clases más frecuentes y los sitios (
 
 ---
 
+## `ctl class-dump` — Volcar una clase viva (handle del byte[])
+
+Para qué sirve: pedir al agente los bytes (representación DEX, no `.class`) de UNA clase cargada; responde `{handle,total}` y los bytes se leen con `ctl read` por ese handle. Para bajarlos directo al PC usa `inspector_class_dump`.
+
+| | |
+|---|---|
+| **Sintaxis** | `tools\ctl.ps1 class-dump <pkg> <firma JNI>` |
+| **Permiso** | Ninguno |
+| **Equivalente MCP** | [`inspector_class_dump`](../mcp/heap-java.md) |
+
+### Argumentos y opciones
+
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<firma JNI>` | sí | — | Clase en firma JNI. | `Lcom/foo/Bar;` |
+
+### Ejemplos
+
+```powershell
+tools\ctl.ps1 class-dump com.example.app Lcom/foo/Bar;
+```
+
+---
+
 ## `ctl dex-scan` — Buscar dex en memoria
 
 Para qué sirve: encontrar archivos dex cargados en la memoria del proceso (por ejemplo los descifrados en tiempo de ejecución por un empaquetador): busca la firma `dex` con una cabecera válida.

@@ -767,7 +767,12 @@ open class QueryHandlers(
         val inst = installed.filter { (rx.matches(it) || legacyOf(it)) && it !in ofOthers }
         val strict = (planned + inst).distinct().ifEmpty { base }
         // fallback laxo (solo método / nombre pegado / variante de hash): lista pero NUNCA verifica la clase
-        val lax = if (!laxMatch) emptyList() else installed.filter { it !in strict && it !in ofOthers && CaptureConfig.hookMatches(it, method) }
+        // shortcut: la clase ofuscada sale solo de la línea de plan VIVA; un gancho instalado sin plan (tras `clear`, restos de predicado)
+        // no la tiene y no casa por fragmento ofuscado. Solución completa: persistir clase declarante real+ofuscada en hook_defs.
+        val obfHooks = if (!laxMatch) emptySet() else plans.flatMap { (_, p) -> p.lines.mapNotNull { l ->
+            val f = l.split('|'); val o = f[0].removePrefix("L").removeSuffix(";").replace('/', '.')
+            if (method.isNotEmpty() && o.contains(method, ignoreCase = true)) f.getOrNull(4) else null } }.toSet()
+        val lax = if (!laxMatch) emptyList() else installed.filter { it !in strict && it !in ofOthers && (CaptureConfig.hookMatches(it, method) || it in obfHooks) }
         val names = strict + lax
         val unverified = names.filter { bare(it) || (it !in planned) }.toSet()
         return HookResolution(names, unverified)
@@ -1154,6 +1159,11 @@ open class QueryHandlers(
             }
             NativeMem.findJson(sid, r, mods)
         }
+        is QueryRequest.ClassDump -> {
+            val (repo, _) = memoryRepo(req.pkg)
+            val (handle, total) = mem(agentMsg = true) { repo.classDump(req.classSig) }
+            "{\"handle\":$handle,\"total\":$total}"
+        }
         is QueryRequest.Classes -> {
             val (repo, sid) = memoryRepo(req.pkg)
             if (req.annotated != null && !req.inApp) throw QueryException("--annotated exige --in-app: recorre las clases del loader de la app")
@@ -1317,7 +1327,7 @@ open class QueryHandlers(
             val observed = if (req.observe) captureRepo(req.pkg, null) else null
             val maxId = observed?.first?.latest(null, 1)?.firstOrNull()?.id ?: 0L
             val call = apiRun(req.timeoutMs + API_TIMEOUT_MS) {
-                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst, req.pin, req.observe)
+                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst, req.pin, req.observe, req.construct)
             }
             val out = ApiJson.call(call, names::cls)
             if (observed == null) out else out.dropLast(1) + observedJson(observed.first, observed.second, call.reqId, maxId)

@@ -9,6 +9,7 @@
 #include "handles.h"
 #include "heap.h"
 #include "nativehook.h"
+#include "classdump.h"
 #include "dexdump.h"
 #include "nativeops.h"
 
@@ -51,6 +52,7 @@ void dispatch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     case CMD_NATIVE_HOOK_CLEAR: nativeHookClear(c); break;
     case CMD_NATIVE_HOOK_LIST: nativeHookList(c); break;
     case CMD_DEX_SCAN: dexScan(c); break;
+    case CMD_CLASS_DUMP: classDump(ti, jni, c); break;
     case CMD_CLASSES: classesEnum(ti, jni, c); break;
     case CMD_CLASS_METHODS: {  // 0x98 llega como MemCmd (flags = API_INHERITED, classSig); se reconstruye el ApiCmd
       ApiCmd a;

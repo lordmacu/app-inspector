@@ -277,11 +277,11 @@ class AgentRpc(
      */
     suspend fun call(
         classSig: String, method: String, sig: String, static: Boolean, handle: Long, onMain: Boolean, timeoutMs: Int,
-        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false, observe: Boolean = false,
+        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false, observe: Boolean = false, construct: Boolean = false,
     ): AgentMessage.CallResult {
         need(AgentMessage.AgentCaps.CALL)
         val agentMs = if (timeoutMs <= 0) DEFAULT_CALL_MS else timeoutMs.toLong().coerceAtMost(Commands.MAX_CALL_TIMEOUT_MS.toLong())
-        return call(agentMs + CALL_MARGIN_MS, { Commands.call(it, onMain, static, classSig, method, sig, handle, timeoutMs, args, newInst, pin, observe) }) { next ->
+        return call(agentMs + CALL_MARGIN_MS, { Commands.call(it, onMain, static, classSig, method, sig, handle, timeoutMs, args, newInst, pin, observe, construct) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.CallResult -> return@call m
                 is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
@@ -388,6 +388,22 @@ class AgentRpc(
             while (true) when (val m = next()) {
                 is AgentMessage.DexHits -> return@call m
                 is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
+    /** CLASS_DUMP: retransforma la clase y devuelve (handle del byte[] fijado, total de bytes); se lee con [readHandle]. */
+    suspend fun classDump(classSig: String): Pair<Long, Long> {
+        need(AgentMessage.AgentCaps.HEAP)
+        if (caps and AgentMessage.AgentCaps.CLASS_DUMP == 0) throw MemoryException(2, "El agente de esta app es anterior o JVMTI no concede retransformar clases: reinicia la app con el Inspector actual para usar class-dump")
+        return call(LONG_MS, { Commands.classDump(it, classSig) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.ReplyStatus -> {
+                    if (m.status != 0) throw MemoryException(m.status, m.message.ifEmpty { statusMessage(m.status, "") })
+                    return@call (m.message.toLongOrNull() ?: unexpected()) to m.count
+                }
                 else -> unexpected()
             }
             @Suppress("UNREACHABLE_CODE") unexpected()

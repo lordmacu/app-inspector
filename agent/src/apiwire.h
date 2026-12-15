@@ -16,7 +16,7 @@ constexpr size_t kMaxApiCommand = 64 * 1024, kMaxApiName = 4096, kMaxApiArgs = 3
 constexpr uint32_t kMaxCallTimeoutMs = 60000;
 constexpr size_t kApiReplyMaxBytes = 64 * 1024;  // = kReplyMaxBytes de emitter.h: emitterReply descarta tramas mayores
 // ApiCmd.flags de CALL: bit 1 en el hilo principal, bit 2 estatico, bit 8 fijar el objeto devuelto (pin). De CLASS_METHODS: bit 1 con heredados.
-enum : uint8_t { API_ON_MAIN = 1, API_STATIC = 2, API_NEW_INST = 4, API_PIN = 8, API_OBSERVE = 16, API_INHERITED = 1 };
+enum : uint8_t { API_ON_MAIN = 1, API_STATIC = 2, API_NEW_INST = 4, API_PIN = 8, API_OBSERVE = 16, API_CONSTRUCT = 32, API_INHERITED = 1 };
 
 struct ApiCmd {
   uint8_t type;

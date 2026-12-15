@@ -147,11 +147,24 @@ class ApiRepo(
      * [sig] fija la sobrecarga. Sin permiso o sin capacidad responde sin mandar nada al agente.
      */
     suspend fun call(
-        target: String, args: List<JsonValue>, on: String?, onMain: Boolean = false, timeoutMs: Int = 5_000, sig: String? = null, newInst: Boolean = false, pin: Boolean = false, observe: Boolean = false,
+        target: String, args: List<JsonValue>, on: String?, onMain: Boolean = false, timeoutMs: Int = 5_000, sig: String? = null, newInst: Boolean = false, pin: Boolean = false, observe: Boolean = false, construct: Boolean = false,
     ): CallOut {
         if (!allowCall()) throw ApiException(REFUSED)
         if (caps() and AgentMessage.AgentCaps.CALL == 0) throw ApiException(RELAUNCH)
         if (observe && caps() and AgentMessage.AgentCaps.CALL_OBSERVE == 0) throw ApiException("El agente de esta app es anterior: reinicia la app con el Inspector actual para usar --observe")
+        if (construct) {  // target = clase completa; sig = descriptor del ctor (por defecto ()V); el agente usa API_CONSTRUCT
+            if (args.size > Commands.MAX_CALL_ARGS) throw ApiException("Demasiados argumentos (máx. ${Commands.MAX_CALL_ARGS})")
+            val csig = sig ?: "()V"
+            val cin = ArgParser.convert(csig, args) { ref -> handleOf(ref) }
+            val cr = guard { rpc.call(obfSig(target), "<init>", csig, false, 0L, onMain, timeoutMs, cin, false, pin, observe, true) }
+            val cms = cr.durationNs / 1e6
+            return when (cr.status) {
+                0 -> CallOut("ok", cr.value, cr.handle, null, null, cms, cr.excMessage.takeIf { it.isNotBlank() })
+                11 -> CallOut("exception", WireValue.Void, 0, realExc(cr.excClass), cr.excMessage, cms)
+                12 -> CallOut("timeout", WireValue.Void, 0, null, null, cms, "La llamada venció a los $timeoutMs ms; puede seguir corriendo en la app")
+                else -> throw ApiException(callError(cr.status, cr.excMessage))
+            }.copy(reqId = cr.reqId)
+        }
         val cls = target.substringBeforeLast('.', "")
         val name = target.substringAfterLast('.')
         if (cls.isEmpty() || name.isEmpty()) throw ApiException("Indica Clase.método, por ejemplo com.x.Calculadora.sumar")

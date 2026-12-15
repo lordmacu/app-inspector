@@ -144,6 +144,18 @@ class QueryHandlersCaptureTest {
         assertTrue(handlers.resolveCaptureHooks("com.x", sid, "b.Token.read", listOf(planned)).unverified.isEmpty())
     }
 
+    @Test fun laxMatchFindsHookByObfuscatedClassFragmentOrRealSubstring() {
+        map = Deobfuscator(com.lordmacu.inspector.mapping.R8Mapping.parse("okio.RealBufferedSink -> com.x.values\$4a71ead1:\n    void write(int) -> a\n".reader()))
+        saved += CaptureConfig("okio.RealBufferedSink", "write")
+        val hook = CaptureConfig("okio.RealBufferedSink", "write").hookName()
+        val other = "cap.Otro.metodo.h0123456789abcdef"
+        val inst = listOf(hook, other)
+        val byObf = handlers.resolveCaptureHooks("com.x", sid, "values\$4a71ead1", inst, laxMatch = true)
+        assertTrue(hook in byObf.names && other !in byObf.names)
+        val byReal = handlers.resolveCaptureHooks("com.x", sid, "BufferedSink", inst, laxMatch = true)
+        assertTrue(hook in byReal.names && other !in byReal.names)
+    }
+
     @Test fun legacySuffixHookIsListedButUnverified() {
         val legacy = "cap.Sesion.iniciar_" + CaptureConfig.shortHash("com.x.Sesion|iniciar|*")
         val cur = CaptureConfig("com.x.Sesion", "iniciar").hookName()

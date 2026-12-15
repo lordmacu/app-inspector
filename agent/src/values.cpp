@@ -1,5 +1,6 @@
 #include "values.h"
 #include "ivvalue.h"
+#include "valuesfmt.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -144,6 +145,21 @@ std::string objectText(jvmtiEnv* ti, JNIEnv* jni, jobject o, size_t maxStr) {
   if (r == "[B") {
     snprintf(tmp, sizeof tmp, "blob[%d]", static_cast<int>(jni->GetArrayLength(static_cast<jarray>(o))));
     return tmp;
+  }
+  if (r == "Ljava/math/BigInteger;") {
+    jfieldID fs = jni->GetFieldID(k, "signum", "I");
+    jfieldID fm = fs ? jni->GetFieldID(k, "mag", "[I") : nullptr;
+    if (!fs || !fm) { jni->ExceptionClear(); }
+    else {
+      jintArray mag = static_cast<jintArray>(jni->GetObjectField(o, fm));
+      if (mag) {
+        std::vector<jint> raw(static_cast<size_t>(jni->GetArrayLength(mag)));
+        if (!raw.empty()) jni->GetIntArrayRegion(mag, 0, static_cast<jsize>(raw.size()), raw.data());
+        jni->DeleteLocalRef(mag);
+        if (!jni->ExceptionCheck()) return bigIntHex(jni->GetIntField(o, fs), std::vector<uint32_t>(raw.begin(), raw.end()));
+        jni->ExceptionClear();
+      }
+    }
   }
   size_t slash = r.rfind('/');
   size_t from = slash == std::string::npos ? (r[0] == 'L' ? 1 : 0) : slash + 1;

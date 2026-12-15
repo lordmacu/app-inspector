@@ -73,12 +73,14 @@ data class CaptureConfig(
             if (query.startsWith("cap.") || query.startsWith(PREDICATE_PREFIX)) return hook == query || isHashVariant(hook, query)
             val body = hook.removePrefix(PREDICATE_PREFIX).removePrefix("cap.")
             val stripped = body.replace(HASH_SUFFIX, "")
+            // último recurso: fragmento del nombre real (clase corta + método), sin distinguir mayúsculas
+            fun frag() = query.isNotEmpty() && stripped.contains(query, ignoreCase = true)
             if (query.contains('.')) {
                 val want = san(query.substringBeforeLast('.').substringAfterLast('.') + "." + query.substringAfterLast('.'))
-                return body == want || stripped == want
+                return body == want || stripped == want || frag()
             }
             val m = body.substringAfter('.'); val want = san(query)
-            return m == want || m.replace(HASH_SUFFIX, "") == want
+            return m == want || m.replace(HASH_SUFFIX, "") == want || frag()
         }
     }
 }

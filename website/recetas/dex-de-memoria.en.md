@@ -177,7 +177,7 @@ That `.bin` is what you open in Ghidra. The test app doesn't pack any `.so`, so 
 - The process usually carries anti-tamper: launch carefully (see [anti-tamper-late](anti-tamper-late.md)).
 
 **What to recover and with what.**
-1. The decrypted dex: `inspector_dex_dump` (it reads the process memory, anonymous regions included) and jadx. Dump once the code has already run: the packer decrypts it at startup or on demand, and some re-encrypt it. If it doesn't show up, trigger the functionality and list again.
+1. The decrypted dex: `inspector_dex_dump` (it reads the process memory, anonymous regions included) and jadx. Dump once the code has already run: the packer decrypts it at startup or on demand, and some re-encrypt it. If it doesn't show up, trigger the functionality and list again. With the app **launched with trace**, the inspector also captures a copy of the dex at the **moment it is loaded** by `InMemoryDexClassLoader` (the `dex.load` hook): that way you recover it even if the packer frees the `ByteBuffer` or wipes its header right after defining the classes, because the retained copy keeps the original bytes.
 2. The decrypted `.so`: `inspector_modules` for base and size, `inspector_native_dump` to dump.
 3. With the code in the clear, the rest of the method is the usual one: look for the crypto with [cripto-en-memoria](cripto-en-memoria.md) and [native memory](../mcp/memoria-nativa.md).
 

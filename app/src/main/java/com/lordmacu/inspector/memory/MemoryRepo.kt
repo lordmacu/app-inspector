@@ -126,6 +126,7 @@ class MemoryRepo(
     suspend fun nativeHookClear(id: Int) = rpc.nativeHookClear(id)
     suspend fun nativeHookList() = rpc.nativeHookList()
     suspend fun dexScan(max: Int, all: Boolean, from: Long, to: Long) = rpc.dexScan(max, all, from, to)
+    suspend fun classDump(classSig: String) = rpc.classDump(classSig)
     suspend fun classes(mode: Int, query: String, inApp: Boolean, from: Int, limit: Int) = rpc.classes(mode, query, inApp, from, limit)
 
     suspend fun histo(top: Int = 300): HeapHisto {

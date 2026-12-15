@@ -304,6 +304,54 @@ void invoke(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c, CallOut& out) {
   jclass k = pickLoadedClass(ti, jni, c.classSig, kind);
   if (!k) { err(kind == PickKind::Ambiguous ? ST_AMBIGUOUS : 3, "", ""); return; }
 
+  // Handle de un objeto recien construido (construct / onNew con retorno no-objeto) + pin opcional; responde done().
+  auto doneObj = [&](jobject o, const std::string& what) {
+    jclass rc = jni->GetObjectClass(o);
+    std::string sig = classSigOf(ti, rc);
+    jint hash = 0;
+    ti->GetObjectHashCode(o, &hash);
+    if (rc) jni->DeleteLocalRef(rc);
+    jlong h = handleFor(ti, jni, o, c.gen, nullptr);
+    std::string pinNote;
+    if (h && (c.flags & API_PIN) && c.gen == emitterClientGen()) {
+      int pr = handlePin(ti, jni, h, c.gen);
+      if (pr == 5) pinNote = kPinFull;
+      else if (pr) pinNote = "no se pudo fijar el resultado";
+    }
+    done(0, (uint64_t)h, [&](WireWriter& w) { w.valueObject(sig, (uint32_t)hash); }, "", pinNote);
+    out.detail = base + " → " + what + sig;
+  };
+
+  if (c.flags & API_CONSTRUCT) {
+    // construct: c.classSig = clase, c.sig = descriptor del ctor (p. ej. (I)V), c.args = args del ctor; devuelve el handle de la instancia.
+    jint mods = 0;
+    ti->GetClassModifiers(k, &mods);
+    if (mods & (0x0400 | 0x0200)) { err(6, "", "la clase es abstracta o una interfaz: no se puede instanciar"); return; }
+    ParsedSig cps;
+    if (!parseSignature(c.sig, cps) || cps.ret != JType::Void) { err(6, "", "firma de constructor inválida (debe terminar en V)"); return; }
+    std::string cae;
+    if (!argsMatch(cps, c.args, cae)) { err(6, "", cae); return; }
+    jmethodID ctor = jni->GetMethodID(k, "<init>", c.sig.c_str());
+    if (jni->ExceptionCheck() || !ctor) { jni->ExceptionClear(); err(6, "", "no existe un constructor con esa firma"); return; }
+    std::vector<std::string> cpds = paramDescriptors(c.sig);
+    std::vector<jvalue> cav(c.args.size());
+    for (size_t i = 0; i < c.args.size(); i++) {
+      uint8_t es = 6;
+      std::string em;
+      if (!buildArg(ti, jni, i < cpds.size() ? cpds[i] : std::string(), cps.params[i], c.args[i], cav[i], es, em)) { err(es, "", em); return; }
+    }
+    jobject o;
+    {
+      struct InCall { InCall(bool observe, uint32_t reqId) { apiInCallBegin(observe, reqId); } ~InCall() { apiInCallEnd(); } } inCall((c.flags & API_OBSERVE) != 0, c.reqId);
+      o = jni->NewObjectA(k, ctor, cav.empty() ? nullptr : cav.data());
+    }
+    std::string ec, em;
+    if (readException(ti, jni, ec, em)) { err(ST_EXCEPTION, ec, em); return; }
+    if (!o) { err(6, "", "el constructor falló al crear la instancia"); return; }
+    doneObj(o, "new ");
+    return;
+  }
+
   bool wantStatic = (c.flags & API_STATIC) != 0;
   bool wrongStatic = false;
   jmethodID m = findMethod(ti, jni, k, c.method, c.sig, wantStatic, wrongStatic);
@@ -362,6 +410,15 @@ void invoke(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c, CallOut& out) {
   std::string ec, em;
   if (readException(ti, jni, ec, em)) { err(ST_EXCEPTION, ec, em); return; }
 
+  // onNew: si el método no devolvió un objeto (void/primitivo/null) el handle de la respuesta es el del RECEPTOR recién
+  // construido (pineado con API_PIN); si devolvió objeto, se mantiene el handle del retorno.
+  if ((c.flags & API_NEW_INST) && recv && !robj) {
+    switch (ps.ret) {
+      case JType::Void: case JType::Bool: case JType::Byte: case JType::Char: case JType::Short:
+      case JType::Int: case JType::Long: case JType::Float: case JType::Double: doneObj(recv, "new "); return;
+      default: break;
+    }
+  }
   switch (ps.ret) {
     case JType::Void: done(0, 0, voidVal, "", ""); out.detail = base + " → void"; break;
     case JType::Bool: { bool b = r.z; done(0, 0, [&](WireWriter& w) { w.valueBool(b); }, "", ""); out.detail = base + (b ? " → true" : " → false"); break; }

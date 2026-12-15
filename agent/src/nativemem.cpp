@@ -1,7 +1,12 @@
 #include "nativemem.h"
 
+#include <sys/mman.h>
+
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <mutex>
 
 namespace insp {
 
@@ -85,5 +90,56 @@ void writeNativeBytes(WireWriter& w, uint32_t reqId, uint64_t addr, const uint8_
   for (size_t i = 0; i < n; i++) w.u8(p[i]);
   w.end();
 }
+
+bool isDexMagic(const uint8_t* h, size_t n) {
+  if (!h || n < 8) return false;
+  if (std::memcmp(h, "cdex", 4) == 0) return true;
+  if (std::memcmp(h, "dex\n", 4) != 0 || h[4] != '0' || h[7] != 0 ||
+      h[5] < '0' || h[5] > '9' || h[6] < '0' || h[6] > '9') return false;
+  unsigned ver = static_cast<unsigned>((h[5] - '0') * 10 + (h[6] - '0'));  // h[4]=='0'
+  return ver >= 35 && ver <= 41;
+}
+
+namespace {
+constexpr size_t kRetainMaxDex = 32;
+constexpr uint64_t kRetainCapBytes = 256ull << 20;
+std::mutex gRetainMu;
+struct Held { void* p; size_t len; };
+std::deque<Held> gHeld;  // orden de insercion: front = el mas viejo
+uint64_t gHeldBytes = 0;
+// Libera los mas viejos mientras pasemos de los topes, pero NUNCA el ultimo que queda (la copia recien agregada): asi
+// la direccion que devuelve retainDex sigue mapeada aunque la copia sola exceda el cap.
+void evictLocked() {
+  while (gHeld.size() > 1 && (gHeld.size() > kRetainMaxDex || gHeldBytes > kRetainCapBytes)) {
+    Held h = gHeld.front();
+    gHeld.pop_front();
+    munmap(h.p, h.len);
+    gHeldBytes -= h.len;
+  }
+}
+}  // namespace
+
+uint64_t retainDex(const uint8_t* data, size_t len) {
+  if (!data || len < 8 || !isDexMagic(data, len)) return 0;
+  void* p = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) return 0;
+  std::memcpy(p, data, len);
+  std::lock_guard<std::mutex> g(gRetainMu);
+  gHeld.push_back({p, len});
+  gHeldBytes += len;
+  evictLocked();
+  return reinterpret_cast<uint64_t>(p);
+}
+
+#ifdef INSPECTOR_TESTING
+size_t retainedDexCount() { std::lock_guard<std::mutex> g(gRetainMu); return gHeld.size(); }
+uint64_t retainedDexBytes() { std::lock_guard<std::mutex> g(gRetainMu); return gHeldBytes; }
+void retainDexResetForTest() {
+  std::lock_guard<std::mutex> g(gRetainMu);
+  for (Held& h : gHeld) munmap(h.p, h.len);
+  gHeld.clear();
+  gHeldBytes = 0;
+}
+#endif
 
 }  // namespace insp

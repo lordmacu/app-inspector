@@ -19,6 +19,7 @@
 #include "apicall.h"
 #include "apiwire.h"
 #include "bpmux.h"
+#include "classdump.h"
 #include "emitter.h"
 #include "filter.h"
 #include "budget.h"
@@ -81,6 +82,7 @@ pid_t gActivePid = -1;
 bool gCanLocals;
 bool gCanTag;
 bool gCanAlloc;
+bool gCanClassDump;  // can_retransform_classes + can_generate_all_class_hook_events concedidas (CAP_CLASS_DUMP)
 bool gCanEarly;  // can_force_early_return (solo con allow intervene)
 bool gCanStep;   // can_generate_single_step_events (solo con allow intervene)
 bool gCanFieldMod;  // can_generate_field_modification_events (capacidad aparte: sin ella no se anuncia CAP_STATE)
@@ -866,7 +868,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     gCaps = gOpt.hooks && hooksDynamicState() == 2 ? CAP_CAPTURE : 0;
     // Heap (Task 3): hilo inspector-mem propio; necesita can_tag_objects.
     if (gCanTag) gMemOn.store(startAgentThread(jni, "HeapSampler", memThreadMain, nullptr));
-    if (gMemOn.load()) gCaps |= CAP_HEAP | CAP_HEAP_TEXT | CAP_CLASSES_ASSIGNABLE | CAP_NATIVE_FIND_RANGE | CAP_NHOOK_INSN | CAP_DEX_SCAN | CAP_CLASSES_DECLARES | CAP_CLASSES_ANNOTATIONS | CAP_CLASSES_ALL;  // texto: IterateThroughHeap con callbacks de primitivos (nota del heap, paso 0)
+    if (gMemOn.load()) gCaps |= CAP_HEAP | CAP_HEAP_TEXT | CAP_CLASSES_ASSIGNABLE | CAP_NATIVE_FIND_RANGE | CAP_NHOOK_INSN | CAP_DEX_SCAN | CAP_CLASSES_DECLARES | CAP_CLASSES_ANNOTATIONS | CAP_CLASSES_ALL | (gCanClassDump ? CAP_CLASS_DUMP : 0);  // texto: IterateThroughHeap con callbacks de primitivos (nota del heap, paso 0)
     else LOGI("memoria: no disponible (tags=%d)", gCanTag);
     if (gMemOn.load() && gCanAlloc) gCaps |= CAP_ALLOC;
     // CALL (fase 9): solo con `allow call`. Dos hilos del agente: inspector-call ejecuta, inspector-callwd vigila el tiempo.
@@ -1015,6 +1017,23 @@ bool addWantedCapabilities(bool live) {
   return true;
 }
 
+// Capacidades de CLASS_DUMP, aparte del bloque obligatorio: si el JVMTI (restringido en el attach) no las concede, el agente
+// sigue activo y solo no reporta CAP_CLASS_DUMP.
+bool addClassDumpCapabilities() {
+  jvmtiCapabilities pot{};
+  gTi->GetPotentialCapabilities(&pot);
+  if (!pot.can_retransform_classes || !pot.can_generate_all_class_hook_events) {
+    LOGI("class-dump: el ROM no ofrece retransform/all_class_hook");
+    return false;
+  }
+  jvmtiCapabilities c{};
+  c.can_retransform_classes = 1;
+  c.can_generate_all_class_hook_events = 1;
+  jvmtiError e = gTi->AddCapabilities(&c);
+  LOGI("class-dump: %s (err=%d)", e == JVMTI_ERROR_NONE ? "disponible" : "denegado", e);
+  return e == JVMTI_ERROR_NONE;
+}
+
 // Capacidad aparte (fuera del bloque obligatorio): un ROM sin ella deja el agente activo, solo sin vigilar campos.
 bool addFieldModCapability() {
   jvmtiCapabilities pot{};
@@ -1083,6 +1102,7 @@ bool commonInit(JavaVM* vm, char* options, bool live) {
 
   if (!addWantedCapabilities(live)) return false;
   gCanFieldMod = addFieldModCapability();
+  gCanClassDump = addClassDumpCapabilities();
 
   jvmtiEventCallbacks cb{};
   cb.VMInit = onVMInit;
@@ -1097,6 +1117,7 @@ bool commonInit(JavaVM* vm, char* options, bool live) {
   cb.SingleStep = onSingleStep;  // fase 7: habilitado por hilo solo mientras avanza paso a paso
   cb.VMObjectAlloc = onVMObjectAlloc;  // habilitado solo durante una corrida (alloc.cpp)
   cb.FieldModification = onFieldModification;  // habilitado solo mientras haya campos vigilados (statewatch.cpp)
+  cb.ClassFileLoadHook = classDumpFileLoadHook;  // habilitado solo durante CLASS_DUMP (classdump.cpp)
   gTi->SetEventCallbacks(&cb, sizeof cb);
   gActivePid = getpid();
   if (!live) gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, nullptr);  // en attach ya disparó

@@ -109,6 +109,9 @@ constexpr uint32_t CAP_CLASSES_ALL = 524288;  // CLASSES acepta el modo 5 (todas
 constexpr uint8_t CMD_DEX_SCAN = 0xA5;
 constexpr uint8_t MSG_DEX_HITS = 0x1E;
 constexpr uint32_t CAP_DEX_SCAN = 65536;
+// CLASS_DUMP (0xA6): u32 reqId, str classSig (JNI). REPLY_STATUS 0: count = total de bytes, message = handle decimal de un byte[] fijado (se lee con HANDLE_READ).
+constexpr uint8_t CMD_CLASS_DUMP = 0xA6;
+constexpr uint32_t CAP_CLASS_DUMP = 1048576;  // JVMTI concedio can_retransform_classes + can_generate_all_class_hook_events
 constexpr uint32_t CAP_CALL_OBSERVE = 131072;  // CALL acepta API_OBSERVE (16): solo disparan las capturas armadas durante la llamada
 // REPLY_STATUS / CALL_RESULT / METHODS: 10 firma de clase ambigua, 11 la app lanzo una excepcion, 12 vencio el tiempo.
 constexpr uint8_t ST_AMBIGUOUS = 10, ST_EXCEPTION = 11, ST_TIMEOUT = 12;
