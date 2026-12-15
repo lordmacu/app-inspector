@@ -1,0 +1,79 @@
+# App Inspector
+
+> Inspección dinámica de apps Android en un dispositivo con root (aunque sean release y ofuscadas): mira métodos y datos en ejecución, red, pantalla, heap y memoria nativa; y, con permiso, llama métodos y cambia valores o respuestas de red. No modifica ni re-firma el APK.
+
+> Toda la documentación en un solo archivo: https://lordmacu.github.io/app-inspector/llms-full.txt
+
+## General
+
+- [App Inspector](https://lordmacu.github.io/app-inspector/)
+- [Instalar la app (APK)](https://lordmacu.github.io/app-inspector/instalar-app/)
+- [Instalar el MCP](https://lordmacu.github.io/app-inspector/instalar-mcp/)
+- [Qué es App Inspector](https://lordmacu.github.io/app-inspector/que-es/)
+
+## Recetas (flujos paso a paso)
+
+- [Entrar a una app con anti-tamper sin colgarla (late-attach)](https://lordmacu.github.io/app-inspector/recetas/anti-tamper-late/)
+- [Pausar en un método: breakpoints y variables locales](https://lordmacu.github.io/app-inspector/recetas/breakpoints/)
+- [Buscar una clave o una palabra en memoria](https://lordmacu.github.io/app-inspector/recetas/buscar-en-memoria/)
+- [Capturar TLS nativo (Cronet/BoringSSL del sistema)](https://lordmacu.github.io/app-inspector/recetas/captura-tls-nativo/)
+- [Capturar y leer el tráfico de red de una app](https://lordmacu.github.io/app-inspector/recetas/capturar-red/)
+- [Leer this, argumentos, retorno y pila de un método (capturas)](https://lordmacu.github.io/app-inspector/recetas/capturas-de-metodo/)
+- [Encontrar una clase ofuscada por su forma](https://lordmacu.github.io/app-inspector/recetas/clase-ofuscada/)
+- [Congelar un proceso en el primer hit (freeze-on-hit)](https://lordmacu.github.io/app-inspector/recetas/congelar-proceso/)
+- [Localizar criptografía en memoria nativa](https://lordmacu.github.io/app-inspector/recetas/cripto-en-memoria/)
+- [De un .dex a smali/Java legible (inspector_decompile)](https://lordmacu.github.io/app-inspector/recetas/decompilar-dex/)
+- [Sacar el dex descifrado de memoria (apps empacadas)](https://lordmacu.github.io/app-inspector/recetas/dex-de-memoria/)
+- [Cambiar un retorno y falsear una respuesta de red](https://lordmacu.github.io/app-inspector/recetas/falsear-respuesta/)
+- [Recetas](https://lordmacu.github.io/app-inspector/recetas/)
+- [Seguir las migas de pan: del toque a la petición](https://lordmacu.github.io/app-inspector/recetas/migas-de-pan/)
+- [Usar la app como oráculo de firma (heap + call)](https://lordmacu.github.io/app-inspector/recetas/oraculo-de-firma/)
+- [Ver qué hace una app nada más arrancar](https://lordmacu.github.io/app-inspector/recetas/primer-vistazo/)
+- [¿Quién lee este valor? Watchpoints de hardware](https://lordmacu.github.io/app-inspector/recetas/quien-lee-un-valor/)
+- [Averiguar de dónde salió un valor que ves en pantalla](https://lordmacu.github.io/app-inspector/recetas/rastrear-un-valor/)
+- [Recuperar una clave HMAC y reconstruir una firma](https://lordmacu.github.io/app-inspector/recetas/recuperar-clave-hmac/)
+- [Cuando la red va por Go (gomobile)](https://lordmacu.github.io/app-inspector/recetas/red-por-go/)
+- [Enganchar sin tocar el `.text`: hardware en vez de inline](https://lordmacu.github.io/app-inspector/recetas/sin-tocar-text/)
+- [Trazar el motor que corre en un proceso hijo (`:catalog`, `:streaming`…)](https://lordmacu.github.io/app-inspector/recetas/traza-proceso-hijo/)
+- [Vigilar un campo en vivo y ver quién lo cambia](https://lordmacu.github.io/app-inspector/recetas/vigilar-un-valor/)
+- [Volcar UNA clase viva (estructura y bytecode)](https://lordmacu.github.io/app-inspector/recetas/volcar-clase/)
+
+## Referencia del MCP
+
+- [Almacenamiento de la app: SharedPreferences, archivos y SQLite](https://lordmacu.github.io/app-inspector/mcp/almacenamiento/)
+- [Capturas: copiar this, argumentos y retorno de un método](https://lordmacu.github.io/app-inspector/mcp/capturas/)
+- [Heap Java: instancias, objetos, clases y volcado de dex](https://lordmacu.github.io/app-inspector/mcp/heap-java/)
+- [Ganchos nativos: native_hook y rastreo de valores](https://lordmacu.github.io/app-inspector/mcp/hooks-nativos/)
+- [Breakpoints de hardware sin agente (hwbp)](https://lordmacu.github.io/app-inspector/mcp/hwbp/)
+- [Referencia del MCP](https://lordmacu.github.io/app-inspector/mcp/)
+- [Llamar métodos e intervenir: call, breakpoints y reglas](https://lordmacu.github.io/app-inspector/mcp/llamar-e-intervenir/)
+- [Memoria nativa: módulos, lectura, búsqueda, cripto y volcados](https://lordmacu.github.io/app-inspector/mcp/memoria-nativa/)
+- [Pantalla e interacción: vistas, capturas, toques y texto](https://lordmacu.github.io/app-inspector/mcp/pantalla/)
+- [Primeros pasos: dispositivo, apps, sesión y permisos](https://lordmacu.github.io/app-inspector/mcp/primeros-pasos/)
+- [Red: HTTP, WebSocket, pcap, Postman y WebView](https://lordmacu.github.io/app-inspector/mcp/red/)
+- [Traza, eventos, búsqueda de valores y estado en vivo](https://lordmacu.github.io/app-inspector/mcp/traza-y-estado/)
+
+## CLI (Node)
+
+- [ctl: leer, llamar e intervenir](https://lordmacu.github.io/app-inspector/cli/ctl-intervenir/)
+- [ctl: lanzar, administrar y sesiones](https://lordmacu.github.io/app-inspector/cli/ctl-lanzar/)
+- [ctl: heap Java, capturas y memoria directa](https://lordmacu.github.io/app-inspector/cli/ctl-memoria/)
+- [ctl: memoria nativa, ganchos nativos y hwbp](https://lordmacu.github.io/app-inspector/cli/ctl-nativo/)
+- [ctl: traza, red, pantalla y análisis](https://lordmacu.github.io/app-inspector/cli/ctl-observar/)
+- [Referencia del CLI](https://lordmacu.github.io/app-inspector/cli/)
+- [CLI de Node: `inspector`](https://lordmacu.github.io/app-inspector/cli/node/)
+
+## Guías
+
+- [Cómo funciona por dentro](https://lordmacu.github.io/app-inspector/guias/como-funciona/)
+- [Decodificadores de respuesta](https://lordmacu.github.io/app-inspector/guias/decodificadores/)
+- [La app en el teléfono: Apps, permisos y burbuja](https://lordmacu.github.io/app-inspector/guias/en-el-telefono/)
+- [Glosario](https://lordmacu.github.io/app-inspector/guias/glosario/)
+- [El panel web](https://lordmacu.github.io/app-inspector/guias/panel-web/)
+- [Para desarrolladores del inspector](https://lordmacu.github.io/app-inspector/guias/para-desarrolladores/)
+- [Permisos y modo solo lectura](https://lordmacu.github.io/app-inspector/guias/permisos/)
+- [Protocolo binario (agente ↔ Inspector)](https://lordmacu.github.io/app-inspector/guias/protocolo/)
+- [Red nativa: por dónde empezar](https://lordmacu.github.io/app-inspector/guias/red-nativa/)
+- [Solución de problemas y límites](https://lordmacu.github.io/app-inspector/guias/solucion-de-problemas/)
+- [Desplegar en un teléfono físico](https://lordmacu.github.io/app-inspector/guias/telefono-fisico/)
+- [Capturar TLS y UDP con ganchos de hardware](https://lordmacu.github.io/app-inspector/guias/tls-udp-hardware/)

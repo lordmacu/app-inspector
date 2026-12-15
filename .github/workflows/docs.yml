@@ -6,6 +6,7 @@ on:
     paths:
       - 'website/**'
       - 'mkdocs.yml'
+      - 'tools/gen-llms.mjs'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -27,6 +28,10 @@ jobs:
         with:
           python-version: '3.x'
       - run: pip install mkdocs-material mkdocs-static-i18n
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: node tools/gen-llms.mjs   # regenera website/llms.txt + llms-full.txt (servidos en el root)
       - run: mkdocs build --strict
       - uses: actions/upload-pages-artifact@v3
         with:
