@@ -111,6 +111,14 @@ test('get, methods y launch arman su línea', async () => {
   assert.equal(srv.lines.at(-1), `launch ${PKG} 1 nativetls=1 late=1`);
 });
 
+test('ops.launch arma procs= tras el trace (antes de nativetls/late)', async () => {
+  const { ops } = await import('../lib/ops.js');
+  assert.equal(ops.launch(PKG, { trace: true }).line, `launch ${PKG} 1`);
+  assert.equal(ops.launch(PKG, { trace: true, procs: `${PKG}:catalog` }).line, `launch ${PKG} 1 procs=${PKG}:catalog`);
+  assert.equal(ops.launch(PKG, { trace: true, procs: [`${PKG}:a`, `${PKG}:b`] }).line, `launch ${PKG} 1 procs=${PKG}:a,${PKG}:b`);
+  assert.equal(ops.launch(PKG, { trace: true, procs: `${PKG}:catalog`, nativeTls: true, late: true }).line, `launch ${PKG} 1 procs=${PKG}:catalog nativetls=1 late=1`);
+});
+
 test('raw manda el pedido tal cual, sin interpretar opciones', async () => {
   const r = await run(NV, 'raw', PKG, 'break-algo', 'set', '--x', '1');
   assert.equal(r.code, 4); // el fake no conoce ese comando → "no soporta o no acepta"

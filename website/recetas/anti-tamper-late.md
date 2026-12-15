@@ -150,6 +150,7 @@ Deberías ver métodos de `com.lordmacu.fixture.iv.IvScenario` (lo que dispara e
 
 ## Siguiente paso
 - [Congelar un proceso en el primer hit (freeze-on-hit)](congelar-proceso.md)
+- [Trazar el motor en un proceso hijo (`:catalog`)](traza-proceso-hijo.md)
 - [Breakpoints de hardware sin agente: referencia](../mcp/hwbp.md)
 - [inspector_launch, late, inspector_reconnect: referencia](../mcp/primeros-pasos.md)
 

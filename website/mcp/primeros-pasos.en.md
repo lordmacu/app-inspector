@@ -227,6 +227,7 @@ Purpose: closes and reopens the app so it starts under the agent, normally with 
 | `main` | boolean | no | `false` | Includes the main (UI) thread in the trace; by default it doesn't, to avoid overloading the app. | `"main": true` |
 | `nativeTls` | boolean | no | `false` | Captures the app's native TLS/BoringSSL (Cronet); by default it doesn't, it uses inline-hook. | `"nativeTls": true` |
 | `late` | boolean | no | `false` (automatic if a packer is detected) | Attaches to the app already open and settled, without relaunching it. | `"late": true` |
+| `procs` | string | no | — | Besides the main process, attaches the trace to these child processes of the app (full name, comma-separated, up to 8). The daemon watches them and injects the agent when they spawn (even on Play). Not honored by `late`. | `"procs": "com.example.app:catalog"` |
 | `captures` | array of 1–16 objects | no | — | Arms these captures before relaunching, to capture the startup. Each object: `method` (string 3–200, required), `sig` (string 1–128), `depth` (integer 1–8), `this` (boolean), `args` (boolean), `ret` (boolean), `rate` (integer 1–1000). Same fields as `inspector_capture set`. | `"captures": [{"method": "com.example.app.net.ApiClient.sign", "depth": 2}]` |
 | `preset` | `crypto` | no | — | Arms all the Java crypto in one go (`Cipher`/`Mac`/`MessageDigest`/`Signature`: init + update + doFinal/digest/sign/verify, `depth` 2). | `"preset": "crypto"` |
 | `resetCaptures` | boolean | no | `false` | With `captures`: first clears all saved captures (including predicate ones). Only armed captures: it never deletes app data. | `"resetCaptures": true` |
@@ -237,6 +238,7 @@ Purpose: closes and reopens the app so it starts under the agent, normally with 
 - **`main`**: adds the main (UI) thread to the trace. It gives more UI coverage but more noise.
 - **`nativeTls`**: without this, [inspector_network](red.md) doesn't see TLS traffic that goes through a native library (Cronet/BoringSSL). Turn it on for apps that use their own native client.
 - **`late`**: for apps with anti-tamper or a packer (SecNeo/DexHelper type) that crash on the splash screen if the agent enters at startup. Open the app, leave it idle (for example at the login) and call with `late:true`: it attaches without relaunching. It turns on by itself if a packer is detected. With `captures` it doesn't record the startup.
+- **`procs`**: by default the trace only covers the main process. Many apps run their network/content engine in a separate **child process** (one named `package:suffix`, e.g. `com.example.app:catalog` or `:streaming`), where you'd see nothing. Pass them in `procs` (full name, comma-separated, up to 8) and the daemon **watches them and injects the agent as soon as they spawn** —even if the child doesn't start until you hit Play—, with one session per process. To discover the app's processes use [inspector_modules](memoria-nativa.md) with `procs:true`. Not honored by `late:true` (that path only touches the main process).
 - **`captures` / `preset` / `resetCaptures`**: arm method captures before relaunching, so you catch the first calls of the startup. `preset:"crypto"` can be combined with `captures`. They are read later with [inspector_capture](capturas.md) (`list`, `get`, and `ops` to group crypto operations and recompute HMAC/digest; GCM and asymmetric come out with key and plaintext but `recomputed:"n/a"`). It stops at the first error without relaunching. Response: `{steps:[{method,applied,state,reason}], cleared, launched, launch:{ready,sessionId,pid}}`.
 - **`wait` / `waitSeconds`**: the launch is asynchronous. Without `wait`, it responds `state:"starting"` and the app takes about 10 s to be recording. With `wait:true` the call waits for a new live session and also returns `{ready:true, sessionId, pid}`.
 
@@ -260,6 +262,12 @@ You get `{pkg, trace, started, state}` plus `{ready:true, sessionId, pid}`.
 
 ```json
 { "pkg": "com.example.app", "trace": true, "late": true }
+```
+
+**Also trace a child process (the engine runs in `:catalog`):**
+
+```json
+{ "pkg": "com.example.app", "trace": true, "procs": "com.example.app:catalog", "wait": true, "waitSeconds": 60 }
 ```
 
 **Capture the startup crypto:**
@@ -287,6 +295,7 @@ You get `{pkg, trace, started, state}` plus `{ready:true, sessionId, pid}`.
 - `captures` and `preset` are not available in `--read-only`.
 - Relaunching closes the app and loses its in-memory state. If only the session dropped and the app is still alive, use [inspector_reconnect](#inspector_reconnect-reconnect-to-the-app).
 - To watch the startup with [inspector_state](traza-y-estado.md), watch before the launch.
+- `procs` requires a daemon that supports attaching to child processes; an old Inspector rejects the line with "this Inspector version doesn't support/rejected the arguments". Each process name must be the full one (`package`, `package:suffix` or `package.something` of the same app); any other name is rejected. If you only want to read a child's native memory without tracing it, you don't need `procs`: use its `pid` in [inspector_modules](memoria-nativa.md)/`native_read`/`native_find`.
 - If a later step is missing permission, see [inspector_permission](#inspector_permission-app-permissions).
 
 ---

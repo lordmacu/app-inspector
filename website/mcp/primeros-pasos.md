@@ -227,6 +227,7 @@ Para qué sirve: cierra y vuelve a abrir la app para que arranque bajo el agente
 | `main` | boolean | no | `false` | Incluye el hilo principal (UI) en la traza; por defecto no, para no saturar la app. | `"main": true` |
 | `nativeTls` | boolean | no | `false` | Captura TLS nativo/BoringSSL (Cronet) de la app; por defecto no, usa inline-hook. | `"nativeTls": true` |
 | `late` | boolean | no | `false` (automático si se detecta un packer) | Se adjunta a la app ya abierta y asentada, sin relanzarla. | `"late": true` |
+| `procs` | string | no | — | Además del principal, adjunta la traza a estos procesos hijo de la app (nombre completo, separados por coma, hasta 8). El daemon los vigila y les inyecta el agente cuando spawnean (incluso al dar Play). No lo atiende `late`. | `"procs": "com.example.app:catalog"` |
 | `captures` | array de 1–16 objetos | no | — | Arma estas capturas antes de relanzar, para capturar el arranque. Cada objeto: `method` (string 3–200, obligatorio), `sig` (string 1–128), `depth` (entero 1–8), `this` (boolean), `args` (boolean), `ret` (boolean), `rate` (entero 1–1000). Mismos campos que `inspector_capture set`. | `"captures": [{"method": "com.example.app.net.ApiClient.sign", "depth": 2}]` |
 | `preset` | `crypto` | no | — | Arma de un tiro toda la cripto Java (`Cipher`/`Mac`/`MessageDigest`/`Signature`: init + update + doFinal/digest/sign/verify, `depth` 2). | `"preset": "crypto"` |
 | `resetCaptures` | boolean | no | `false` | Con `captures`: vacía antes todas las capturas guardadas (también las de predicado). Solo capturas armadas: nunca borra datos de la app. | `"resetCaptures": true` |
@@ -237,6 +238,7 @@ Para qué sirve: cierra y vuelve a abrir la app para que arranque bajo el agente
 - **`main`**: añade el hilo principal (UI) a la traza. Da más cobertura de la interfaz pero más ruido.
 - **`nativeTls`**: sin esto [inspector_network](red.md) no ve el tráfico TLS que va por una librería nativa (Cronet/BoringSSL). Actívalo en apps que usen su propio cliente nativo.
 - **`late`**: para apps con anti-tamper o packer (tipo SecNeo/DexHelper) que se caen en el splash si el agente entra al arrancar. Abre la app, déjala quieta (por ejemplo en el login) y llama con `late:true`: se adjunta sin relanzar. Se activa solo si se detecta un packer. Con `captures` no graba el arranque.
+- **`procs`**: por defecto la traza solo cubre el proceso principal. Muchas apps corren su motor de red/contenido en un **proceso hijo** aparte (uno con nombre `paquete:sufijo`, por ejemplo `com.example.app:catalog` o `:streaming`), y ahí no verías nada. Pásalos en `procs` (nombre completo, separados por coma, hasta 8) y el daemon los **vigila y les inyecta el agente en cuanto spawnean** —incluso si el hijo no arranca hasta que das Play—, con una sesión por proceso. Para descubrir qué procesos tiene la app usa [inspector_modules](memoria-nativa.md) con `procs:true`. No lo atiende `late:true` (ese camino solo toca el principal).
 - **`captures` / `preset` / `resetCaptures`**: arman capturas de métodos antes de relanzar, así atrapas las primeras llamadas del arranque. `preset:"crypto"` se puede combinar con `captures`. Se leen luego con [inspector_capture](capturas.md) (`list`, `get`, y `ops` para agrupar operaciones crypto y recalcular HMAC/digest; GCM y asimétrico salen con clave y claro pero `recomputed:"n/a"`). Se corta en el primer error sin relanzar. Respuesta: `{steps:[{method,applied,state,reason}], cleared, launched, launch:{ready,sessionId,pid}}`.
 - **`wait` / `waitSeconds`**: el launch es asíncrono. Sin `wait`, responde `state:"starting"` y la app tarda unos 10 s en quedar grabando. Con `wait:true` la llamada espera una sesión viva nueva y devuelve además `{ready:true, sessionId, pid}`.
 
@@ -260,6 +262,12 @@ Obtienes `{pkg, trace, started, state}` más `{ready:true, sessionId, pid}`.
 
 ```json
 { "pkg": "com.example.app", "trace": true, "late": true }
+```
+
+**Trazar también un proceso hijo (el motor corre en `:catalog`):**
+
+```json
+{ "pkg": "com.example.app", "trace": true, "procs": "com.example.app:catalog", "wait": true, "waitSeconds": 60 }
 ```
 
 **Capturar la cripto del arranque:**
@@ -287,6 +295,7 @@ Obtienes `{pkg, trace, started, state}` más `{ready:true, sessionId, pid}`.
 - `captures` y `preset` no están disponibles en `--read-only`.
 - Relanzar cierra la app y pierde su estado en memoria. Si solo se cayó la sesión y la app sigue viva, usa [inspector_reconnect](#inspector_reconnect-reconectar-a-la-app).
 - Para vigilar el arranque con [inspector_state](traza-y-estado.md), vigila antes del launch.
+- `procs` exige un Inspector cuya app **y** daemon soporten adjuntar procesos hijo (toda la cadena: la app que recibe el pedido del MCP y el daemon root que inyecta el agente). Una versión sin ese soporte rechaza la línea con «esta versión del Inspector no soporta/rechazó los argumentos»; si falla, actualiza el Inspector del teléfono. El nombre de cada proceso debe ser el completo (`paquete`, `paquete:sufijo` o `paquete.algo` de la misma app); otro nombre se rechaza. Si solo quieres leer memoria nativa de un hijo sin trazarlo, no hace falta `procs`: usa el `pid` en [inspector_modules](memoria-nativa.md)/`native_read`/`native_find`.
 - Si falta el permiso para algo posterior, véase [inspector_permission](#inspector_permission-permisos-de-la-app).
 
 ---

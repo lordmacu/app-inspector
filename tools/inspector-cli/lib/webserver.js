@@ -149,7 +149,7 @@ export function routeReq(method, pathname, p, { readOnly = false, recipes = null
         return one(ops.call(pkg, method, p.get('args') || '[]',
           { on: p.get('on') || undefined, onNew: p.get('onNew') === '1', onMain: p.get('onMain') === '1', timeout: p.get('timeout') || undefined }));
       }
-      if (r[0] === 'launch') return one(ops.launch(pkg, { trace: p.get('trace') === '1', main: p.get('main') === '1', nativeTls: p.get('nativeTls') === '1', late: p.get('late') === '1' }));
+      if (r[0] === 'launch') return one(ops.launch(pkg, { trace: p.get('trace') === '1', main: p.get('main') === '1', nativeTls: p.get('nativeTls') === '1', late: p.get('late') === '1', procs: p.get('procs') || undefined }));
       const pid = p.get('pid'); if (!pid) return { status: 400, error: 'falta pid' };
       return one(ops.reconnect(pkg, Number(pid)));
     }

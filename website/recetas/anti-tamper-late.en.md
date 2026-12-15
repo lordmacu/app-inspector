@@ -150,6 +150,7 @@ You should see methods of `com.lordmacu.fixture.iv.IvScenario` (what the `interv
 
 ## Next step
 - [Freezing a process on the first hit (freeze-on-hit)](congelar-proceso.md)
+- [Trace the engine in a child process (`:catalog`)](traza-proceso-hijo.md)
 - [Hardware breakpoints without an agent: reference](../mcp/hwbp.md)
 - [inspector_launch, late, inspector_reconnect: reference](../mcp/primeros-pasos.md)
 
