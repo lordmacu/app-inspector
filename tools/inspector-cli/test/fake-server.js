@@ -104,7 +104,10 @@ export async function startFakeServer(opts = {}) {
             const tls = rest.filter((x) => x === 'nativetls=1').length;
             const late = rest.filter((x) => x === 'late=1').length;
             const mains = rest.filter((x) => x === '0' || x === '1').length;
-            return tls <= 1 && mains <= 1 && late <= 1 && rest.length === tls + mains + late;
+            const memcap = rest.filter((x) => /^memcap=[A-Za-z0-9_.+-]{1,128}$/.test(x)).length; // como QueryProtocol: un módulo no vacío
+            const wv = rest.filter((x) => x === 'webviewdbg=1').length;
+            const procs = rest.filter((x) => /^procs=[^,]+(,[^,]+)*$/.test(x)).length;
+            return tls <= 1 && mains <= 1 && late <= 1 && memcap <= 1 && wv <= 1 && procs <= 1 && rest.length === tls + mains + late + memcap + wv + procs;
           })()))
           || (cmd === 'mapping' && !(t.length === 4 && versionOk(t[2]) && Number(t[3]) > 0 && Number(t[3]) <= 200 * 1024 * 1024));
         if (bad) { sock.end('err pedido no válido\n'); return; }

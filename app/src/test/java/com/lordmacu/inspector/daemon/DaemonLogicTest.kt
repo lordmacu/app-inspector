@@ -400,6 +400,14 @@ class DaemonLogicTest {
     @Test fun daemonClientParsesPidBeforeExtraWords() {
         assertEquals(77, DaemonClient.parsePid("ok 77 cfg-ignored").getOrThrow())
         assertEquals(77, DaemonClient.parsePid("ok 77").getOrThrow())
+        assertEquals(listOf(7 to "com.x", 8 to "com.x:catalog"), DaemonClient.parseAgents("7:com.x,8:com.x:catalog"))
+        assertEquals(emptyList<Pair<Int, String>>(), DaemonClient.parseAgents(""))
+        // app-launch (la ruta que graba) → línea launch del socket
+        assertEquals("launch com.x 1 0 memcap=libr.so procs=com.x:a,com.x:b webviewdbg=1",
+            InspectorCtl.appLaunchLine(arrayOf("app-launch", "com.x", "--trace", "--procs", "com.x:a,com.x:b", "--webview-dbg", "--memcap", "libr.so")))
+        assertEquals("launch com.x 0 1 nativetls=1 late=1", InspectorCtl.appLaunchLine(arrayOf("app-launch", "com.x", "--main", "--native-tls", "--late")))
+        assertEquals(null, InspectorCtl.appLaunchLine(arrayOf("app-launch", "com.x", "--procs", "--trace")))  // --procs sin valor no se come el flag
+        assertEquals(null, InspectorCtl.appLaunchLine(arrayOf("app-launch", "com.x", "--bogus")))
         assertTrue(DaemonClient.parsePid("err agent-timeout").isFailure)
     }
 

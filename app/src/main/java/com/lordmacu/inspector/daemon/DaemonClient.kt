@@ -141,6 +141,10 @@ class DaemonClient {
 
         /** `perf off` de las vigilancias state --hw, salvo que un native-hook --hw lo haya fijado. */
         fun perfOffUnlessPinned(): Result<Unit> = synchronized(perfLock) { if (perfPinned) Result.success(Unit) else DaemonClient().perf(false) }
+        /** Cuerpo de `agents` (`<pid>:<proceso>,…`, ya sin `ok`) → pares (pid, proceso); ignora lo que no encaje. */
+        fun parseAgents(body: String): List<Pair<Int, String>> =
+            body.split(',').mapNotNull { t -> t.substringBefore(':').toIntOrNull()?.let { it to t.substringAfter(':', "") }?.takeIf { it.second.isNotEmpty() } }
+
         /** `ok <pid> […]` → pid (lo que siguiera al pid serían avisos del daemon). */
         fun parsePid(r: String): Result<Int> =
             if (r.startsWith("ok")) runCatching { r.removePrefix("ok").trim().substringBefore(' ').toInt() }

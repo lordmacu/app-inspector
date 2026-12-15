@@ -93,6 +93,9 @@
     <label class="muted" title="captura TLS nativo/BoringSSL"><input type="checkbox" id="rlTls" checked> TLS nativo</label>
     <label class="muted" title="incluye el hilo principal (UI) en la traza"><input type="checkbox" id="rlMain"> hilo main</label>
     <label class="muted" title="adjunta a la app ya abierta sin relanzarla (anti-tamper / packer)"><input type="checkbox" id="rlLate"> late</label>
+    <label class="muted" title="activa la depuración del WebView desde el arranque (sin Permitir llamar)"><input type="checkbox" id="rlWv"> WebView</label>
+    <label class="muted" title="memcap: claro HTTP de un cliente nativo por GOT memcpy de ese módulo (p. ej. libranger-jni.so)">memcap <input id="rlMemcap" size="12" placeholder="lib….so" aria-label="módulo memcap"></label>
+    <label class="muted" title="procs: procesos hijo a grabar también, nombre completo separados por coma (una sesión por proceso)">procs <input id="rlProcs" size="14" placeholder="pkg:proceso" aria-label="procesos hijo"></label>
     <button id="relaunch" title="relanza la app con las opciones marcadas">relanzar</button>
     <button id="reconnect" title="reconecta al pid actual sin relanzar">reconectar</button>
     <span id="msg" class="err"></span>
@@ -1171,11 +1174,13 @@ api('/api/config').then((c) => { S.readOnly = !!c.readOnly; if (S.readOnly) { do
 document.getElementById('relaunch').onclick = async () => {
   if (S.readOnly || !S.pkg) return;
   const ck = (id) => document.getElementById(id).checked;
-  const opts = { trace: ck('rlTrace'), nativeTls: ck('rlTls'), main: ck('rlMain'), late: ck('rlLate') };
-  const desc = Object.entries(opts).filter(([, on]) => on).map(([k]) => k).join(', ') || 'sin opciones';
+  const txt = (id) => document.getElementById(id).value.trim();
+  const opts = { trace: ck('rlTrace'), nativeTls: ck('rlTls'), main: ck('rlMain'), late: ck('rlLate'), webviewDbg: ck('rlWv') };
+  const vals = { memcap: txt('rlMemcap'), procs: txt('rlProcs') };
+  const desc = [...Object.entries(opts).filter(([, on]) => on).map(([k]) => k), ...Object.entries(vals).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`)].join(', ') || 'sin opciones';
   if (!confirm(opts.late ? `¿Adjuntar a ${S.pkg} ya abierta (${desc})? No la relanza.` : `¿Relanzar ${S.pkg} (${desc})? Se cierra y se abre de nuevo.`)) return;
   setMsg(opts.late ? 'adjuntando…' : 'relanzando…');
-  try { await postAct('/api/launch', Object.fromEntries(Object.entries(opts).filter(([, on]) => on).map(([k]) => [k, '1']))); setMsg(opts.late ? 'adjuntada' : 'relanzada'); resetStreams(); view.innerHTML = ''; S.rendered = null; } catch (e) { setMsg(e.message); }
+  try { await postAct('/api/launch', { ...Object.fromEntries(Object.entries(opts).filter(([, on]) => on).map(([k]) => [k, '1'])), ...Object.fromEntries(Object.entries(vals).filter(([, v]) => v)) }); setMsg(opts.late ? 'adjuntada' : 'relanzada'); resetStreams(); view.innerHTML = ''; S.rendered = null; } catch (e) { setMsg(e.message); }
 };
 document.getElementById('reconnect').onclick = async () => {
   if (S.readOnly || !S.pkg) return;

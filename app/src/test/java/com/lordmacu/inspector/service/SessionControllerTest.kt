@@ -51,7 +51,7 @@ class SessionControllerTest {
 
     private fun controller(gate: CompletableDeferred<Unit>, daemon: Result<Int>, link: AgentLink) = SessionController(
         scope, recorder, { gate.await(); "1.0" to FilterSet(emptyList(), emptyList()) },
-        { _, _, _, _, _, _, _, _, _ -> daemon }, { link },
+        { _, _, _, _, _, _, _, _, _, _, _ -> daemon.map { "ok $it" } }, { link },
     )
 
     private suspend fun awaitState(c: SessionController, pkg: String, st: SessionState): LiveSession =
@@ -64,11 +64,83 @@ class SessionControllerTest {
         var capturedLate: Boolean? = null
         val c = SessionController(
             scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) },
-            { _, _, _, _, _, _, _, _, late -> capturedLate = late; Result.success(1) }, { FakeLink(emptyList()) },
+            { _, _, _, _, _, _, _, _, late, _, _ -> capturedLate = late; Result.success("ok 1") }, { FakeLink(emptyList()) },
         )
         c.launch("com.late", false, late = true)
         withTimeout(5_000) { while (capturedLate == null) delay(10) }
         assertEquals(true, capturedLate)
+    }
+
+    @Test fun procsRecordsChildAsAnotherSessionOfTheApp() = runBlocking {
+        var launched: Pair<List<String>, Boolean>? = null
+        val mainDone = CompletableDeferred<Unit>()
+        val mainLink = object : AgentLink {
+            override fun send(frame: ByteArray) {}
+            override fun messages(): Flow<AgentMessage> = flow { mainDone.await() }  // el principal sigue vivo mientras se graba el hijo
+            override fun close() {}
+        }
+        val childLink = FakeLink(listOf(AgentMessage.Enter(1, 1, 0, 1, listOf(WireValue.IntV(1)))))
+        var polls = 0
+        val c = SessionController(
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) },
+            { _, _, _, _, _, _, _, _, _, procs, wv -> launched = procs to wv; Result.success("ok 7") },
+            { pid -> if (pid == 8) childLink else mainLink },
+            // el hijo aparece con agente recién en el segundo sondeo (spawnea tarde, p. ej. al dar Play)
+            childAgents = { if (++polls < 2) listOf(7 to "com.p") else listOf(7 to "com.p", 8 to "com.p:catalog") },
+            childPollMs = 10,
+        )
+        c.launch("com.p", true, procs = listOf("com.p:catalog"), webviewDbg = true)
+        val child = withTimeout(5_000) {
+            var s: com.lordmacu.inspector.store.SessionInfo? = null
+            while (s == null || s.eventCount < 1) { delay(10); s = synchronized(stores) { stores["com.p"] }?.sessions()?.firstOrNull { it.name.endsWith("· com.p:catalog") } }
+            s
+        }
+        assertEquals(listOf("com.p:catalog") to true, launched)
+        assertEquals("Sesión 1.0 · pid 8 · com.p:catalog", child.name)
+        assertEquals(SessionState.RECORDING, c.live.value["com.p"]!!.state)   // live sigue siendo el principal
+        mainDone.complete(Unit)
+        Unit
+    }
+
+    @Test fun procsIgnoredByDaemonWarnsAtOnceAndDoesNotWaitForChildren() = runBlocking {
+        val mainDone = CompletableDeferred<Unit>()
+        val mainLink = object : AgentLink {
+            override fun send(frame: ByteArray) {}
+            override fun messages(): Flow<AgentMessage> = flow { mainDone.await() }
+            override fun close() {}
+        }
+        var polled = false
+        val c = SessionController(
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) },
+            { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 7 procs-ignored") }, { mainLink },
+            childAgents = { polled = true; emptyList() }, childPollMs = 10,
+        )
+        c.launch("com.r", true, procs = listOf("com.r:x"))
+        val s = awaitState(c, "com.r", SessionState.RECORDING)
+        assertEquals(7, s.pid)
+        assertTrue(s.notice!!.contains("procs no se aplicó"))
+        delay(100)
+        assertFalse(polled)
+        mainDone.complete(Unit)
+        Unit
+    }
+
+    @Test fun procsChildThatNeverAppearsLeavesANotice() = runBlocking {
+        val mainDone = CompletableDeferred<Unit>()
+        val mainLink = object : AgentLink {
+            override fun send(frame: ByteArray) {}
+            override fun messages(): Flow<AgentMessage> = flow { mainDone.await() }
+            override fun close() {}
+        }
+        val c = SessionController(
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) },
+            { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 7") }, { mainLink },
+            childAgents = { listOf(7 to "com.q") }, childWaitMs = 50, childPollMs = 10,
+        )
+        c.launch("com.q", true, procs = listOf("com.q:x"))
+        withTimeout(5_000) { while (c.live.value["com.q"]?.notice?.contains("com.q:x no tuvo agente") != true) delay(10) }
+        mainDone.complete(Unit)
+        Unit
     }
 
     @Test fun startingThenFailedOnDaemonError() = runBlocking {
@@ -109,7 +181,7 @@ class SessionControllerTest {
         }
         val fake = AtomicLong(0)
         c = SessionController(
-            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _ -> Result.success(9) }, { link },
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 9") }, { link },
             clock = { fake.addAndGet(250) }, newBrake = { AutoBrake(limitPerSec = 1, sustainMs = 2000) },
         )
         c.launch("com.brake", true)
@@ -138,7 +210,7 @@ class SessionControllerTest {
         }
         val c = SessionController(
             scope, recorder, { "1.0" to FilterSet(listOf("com.r."), emptyList()) },
-            { _, _, _, _, _, _, _, _, _ -> launches.incrementAndGet(); Result.success(77) },
+            { _, _, _, _, _, _, _, _, _, _, _ -> launches.incrementAndGet(); Result.success("ok 77") },
             { pid -> connects.add(pid); if (connects.size == 1) failing else healthy },
             probe = { _, p -> p == 77 && connects.size == 1 },
         )
@@ -163,7 +235,7 @@ class SessionControllerTest {
             override fun close() {}
         }
         val c = SessionController(
-            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _ -> Result.success(5) }, { failing },
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 5") }, { failing },
             probe = { _, _ -> false },
         )
         c.launch("com.dead", false)
@@ -173,7 +245,7 @@ class SessionControllerTest {
     @Test fun newerProtocolFailsWithoutReconnect() = runBlocking {
         val gate = CompletableDeferred<Unit>().apply { complete(Unit) }
         val c = SessionController(
-            scope, recorder, { gate.await(); "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _ -> Result.success(6) },
+            scope, recorder, { gate.await(); "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 6") },
             { FakeLink(listOf(AgentMessage.Hello(9, 6, "com.n", false))) }, probe = { _, _ -> true },
         )
         c.launch("com.n", false)
@@ -185,7 +257,7 @@ class SessionControllerTest {
         val launches = AtomicLong(0)
         val c = SessionController(
             scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) },
-            { _, _, _, _, _, _, _, _, _ -> launches.incrementAndGet(); Result.success(1) },
+            { _, _, _, _, _, _, _, _, _, _, _ -> launches.incrementAndGet(); Result.success("ok 1") },
             { pid -> connects.add(pid); FakeLink(listOf(AgentMessage.Enter(1, 1, 0, 1, emptyList()))) },
         )
         c.adoptOrphan("com.o", 4242, "el Inspector se reinició; la app sigue viva")
@@ -212,7 +284,7 @@ class SessionControllerTest {
     }
 
     private fun withMapping(link: AgentLink, pkg: String) = SessionController(
-        scope, recorder, { "1.0" to FilterSet(listOf("com.real."), emptyList()) }, { _, _, _, _, _, _, _, _, _ -> Result.success(5) }, { link },
+        scope, recorder, { "1.0" to FilterSet(listOf("com.real."), emptyList()) }, { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 5") }, { link },
         mapping = { _, _ -> deob("com.real.A -> x.y.a:\ncom.real.B -> x.y.b:\nother.C -> z.c:\n") },
     ).also { it.launch(pkg, false) }
 
@@ -250,7 +322,7 @@ class SessionControllerTest {
         val big = "A".repeat(70_000)
         val map = listOf("androidx.fragment.app.Fragment -> $big:", "    java.lang.String mTag -> a", "    int mFragmentId -> b", "    void onResume() -> c", "    void onPause() -> d").joinToString("\n", postfix = "\n")
         val c = SessionController(
-            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _ -> Result.success(5) },
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 5") },
             { HelloLink(3, Collections.synchronizedList(ArrayList())) }, mapping = { _, _ -> deob(map) },
         ).also { it.launch("com.big", false) }
         val s = awaitState(c, "com.big", SessionState.ENDED)
@@ -261,7 +333,7 @@ class SessionControllerTest {
         val cfgs = Collections.synchronizedList(ArrayList<String?>())
         val c = SessionController(
             scope, recorder, { "1.0" to FilterSet(listOf("com.real."), emptyList()) },
-            { _, _, _, _, cfg, _, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { FakeLink(emptyList()) }, probe = { _, _ -> true },
+            { _, _, _, _, cfg, _, _, _, _, _, _ -> cfgs.add(cfg); Result.success("ok 5") }, { FakeLink(emptyList()) }, probe = { _, _ -> true },
             mapping = { _, _ -> deob("com.real.A -> x.y.a:\ncom.real.B -> x.y.b:\n") },
         )
         c.launch("com.cf", false)
@@ -279,7 +351,7 @@ class SessionControllerTest {
         val huge = (1..20_000).map { "com.p$it." }
         val c = SessionController(
             scope, recorder, { "1.0" to FilterSet(huge, emptyList()) },
-            { _, _, _, _, cfg, _, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { FakeLink(emptyList()) }, probe = { _, _ -> true },
+            { _, _, _, _, cfg, _, _, _, _, _, _ -> cfgs.add(cfg); Result.success("ok 5") }, { FakeLink(emptyList()) }, probe = { _, _ -> true },
         )
         c.launch("com.big", false)
         val s = awaitState(c, "com.big", SessionState.DISCONNECTED)
@@ -294,7 +366,7 @@ class SessionControllerTest {
         val gate = CompletableDeferred<Unit>()
         val c = SessionController(
             scope, rec, { gate.await(); "1.0" to FilterSet(emptyList(), emptyList()) },
-            { _, _, _, _, _, _, _, _, _ -> Result.success(7) }, { FakeLink(emptyList()) },
+            { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 7") }, { FakeLink(emptyList()) },
         )
         c.launch(pkg, false)
         gate.complete(Unit)
@@ -314,7 +386,7 @@ class SessionControllerTest {
     }
 
     private fun memController(link: AgentLink) = SessionController(
-        scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _ -> Result.success(5) }, { link },
+        scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 5") }, { link },
     )
 
     private suspend fun awaitRpcGone(c: SessionController, pkg: String) = withTimeout(5_000) { while (c.rpc(pkg) != null) delay(5) }
@@ -338,7 +410,7 @@ class SessionControllerTest {
     }
 
     private fun capController(link: AgentLink, pkg: String) = SessionController(
-        scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _ -> Result.success(5) }, { link },
+        scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 5") }, { link },
         captureConfigs = { listOf(CaptureConfig("com.x.Sesion", "iniciar")) },
     ).also { it.launch(pkg, false) }
 
@@ -414,7 +486,7 @@ class SessionControllerTest {
             }
             override fun close() {}
         }
-        val c = SessionController(scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _ -> Result.success(5) }, { link }, captureConfigs = { configs })
+        val c = SessionController(scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 5") }, { link }, captureConfigs = { configs })
         assertEquals(false, c.addCapture("com.addcap", CaptureConfig("com.x.Otra", "m")))  // sin conexión
         configs.add(CaptureConfig("com.x.Sesion", "iniciar"))
         c.launch("com.addcap", false)
@@ -456,7 +528,7 @@ class SessionControllerTest {
             }
             override fun close() {}
         }
-        c = SessionController(scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _ -> Result.success(5) }, { link }, captureConfigs = { configs })
+        c = SessionController(scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 5") }, { link }, captureConfigs = { configs })
         c.capReplyTimeoutMs = 100
         configs.add(CaptureConfig("com.x.Sesion", "iniciar"))
         c.launch("com.latecap", false)
@@ -523,7 +595,7 @@ class SessionControllerTest {
     }
 
     private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false, perfOn: () -> Result<Unit> = { Result.success(Unit) }, frameworks: Boolean = false, fwRefreshMs: Long = 2_000, perfOff: () -> Result<Unit> = { Result.success(Unit) }) = SessionController(
-        scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, cfg, _, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { link },
+        scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, cfg, _, _, _, _, _, _ -> cfgs.add(cfg); Result.success("ok 5") }, { link },
         probe = { _, _ -> probe }, stateConfig = { StateConfig(watches, frameworks) }, perfOn = perfOn, fwRefreshMs = fwRefreshMs, perfOff = perfOff,
     )
 
@@ -573,7 +645,7 @@ class SessionControllerTest {
     @Test fun unresolvedPlanIsSkippedWithNoticeInsteadOfSent() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
         val c = SessionController(
-            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _ -> Result.success(5) }, { ReplyingLink(1 or 256 or 512, sent) },
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 5") }, { ReplyingLink(1 or 256 or 512, sent) },
             mapping = { _, _ -> deob("com.x.Sesion -> a.b:\n    java.lang.String otro -> a\n") },
             stateConfig = { StateConfig(listOf(StateWatch("com.x.Sesion.token"))) },
         )
@@ -596,7 +668,7 @@ class SessionControllerTest {
         val cfgs = Collections.synchronizedList(ArrayList<String?>())
         fun ctl(iv: Boolean) = SessionController(
             scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) },
-            { _, _, _, _, cfg, _, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { FakeLink(emptyList()) }, probe = { _, _ -> true },
+            { _, _, _, _, cfg, _, _, _, _, _, _ -> cfgs.add(cfg); Result.success("ok 5") }, { FakeLink(emptyList()) }, probe = { _, _ -> true },
             allowIntervene = { iv },
             nativeHookConfigs = { listOf(com.lordmacu.inspector.memory.NativeHookConfig("libcrypto.so", "SHA256_Update", "x1:64")) },
             bpConfigs = { listOf(
@@ -620,7 +692,7 @@ class SessionControllerTest {
         val calls = Collections.synchronizedList(ArrayList<String>())
         fun ctl(iv: Boolean, dump: String, pin: () -> Result<Unit>) = SessionController(
             scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) },
-            { _, _, _, _, _, _, _, _, _ -> calls += "launch"; Result.success(5) }, { FakeLink(emptyList()) }, probe = { _, _ -> true },
+            { _, _, _, _, _, _, _, _, _, _, _ -> calls += "launch"; Result.success("ok 5") }, { FakeLink(emptyList()) }, probe = { _, _ -> true },
             allowIntervene = { iv }, pinPerf = { calls += "pin"; pin() },
             nativeHookConfigs = { listOf(com.lordmacu.inspector.memory.NativeHookConfig("libc.so", "open", dump, hw = true)) },
         )
@@ -857,7 +929,7 @@ class SessionControllerTest {
     @Test fun liveOnSummaryCountsSkippedFromCurrentPlanEvenIfOffAtLaunch() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
         val c = SessionController(
-            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _ -> Result.success(5) }, { ReplyingLink(FW_CAPS, sent) },
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _, _, _, _ -> Result.success("ok 5") }, { ReplyingLink(FW_CAPS, sent) },
             // updateState ausente -> setValue y compareAndSet; compareAndSet solo inlineado: un omitido en el plan
             mapping = { _, _ -> deob("kotlinx.coroutines.flow.StateFlowImpl -> a.b:\n    void setValue(java.lang.Object) -> c\n" +
                 "    1:2:boolean compareAndSet(java.lang.Object,java.lang.Object):319 -> x\n    1:2:void otro():5 -> x\n") },

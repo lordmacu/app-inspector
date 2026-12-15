@@ -61,7 +61,7 @@ tools/ctl.ps1 find-value com.x live <algún-valor>    # dónde salió
 ```
 Es **general** (cualquier cliente nativo con este patrón). **Validado** en Redmi (Android 12, arm64) contra `com.example.app2` (Cronet stripped): capturó enteras las peticiones firmadas `POST /v3/client/playback` y `POST /v3/client/movie-variants` con su cuerpo JSON (los cuerpos chicos caben en un solo `memcpy`; respuestas grandes salen fragmentadas en varios eventos).
 
-Límite de alcance: el flag `--memcap` está cableado por CLI (`app-launch`); la tool MCP (`inspector_launch`) y la UI web **no** lo exponen todavía. Para capturar también un proceso hijo (`:streaming`) hace falta que el hijo cargue la lib y sea enganchado; `app-launch` no pasa `--procs` (se reintenta por carga de librerías).
+Alcance: `--memcap` está en `ctl.ps1 app-launch`, en el CLI, en el MCP (`inspector_launch {memcap}`) y en el panel web. Para capturar también un proceso hijo (`:streaming`), agrega `procs`/`--procs`: el hijo recibe el mismo `memcap` y se graba como otra sesión de la app.
 
 ## Límites
 - **BoringSSL estático con símbolos ocultos**: si la app enlaza su propio BoringSSL stripped (sin exportar `SSL_read`/`SSL_write`), la resolución por símbolo no lo encuentra. Alternativa: `--memcap <módulo>` (arriba), que se cuelga de las copias `memcpy`/`memmove` de esa lib en vez de BoringSSL. Las apps que usan el BoringSSL del sistema/apex (Cronet, NDK) ya entran por símbolo.

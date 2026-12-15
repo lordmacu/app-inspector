@@ -49,10 +49,12 @@ class SessionRecorder(
         onControl: (AgentMessage) -> Unit = {},
         /** Nombres reales para indexar y resumir las capturas: ya resuelto (parsear un mapping dentro de la transacción de escritura frenaría al grabador). */
         names: NameResolver = NameResolver.Raw,
+        /** Proceso hijo (`procs=`) que se graba; null = el principal. Va en el nombre de la sesión. */
+        proc: String? = null,
         onState: (LiveSession) -> Unit,
     ) {
         val store = storeFor(pkg)
-        val sessionId = store.openSession(version, pid, now())
+        val sessionId = store.openSession(version, pid, now(), proc)
         var events = 0L
         var dropped = 0L
         var unknown = 0L

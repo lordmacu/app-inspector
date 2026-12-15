@@ -61,8 +61,8 @@ class SessionController(
     private val scope: CoroutineScope,
     private val recorder: SessionRecorder,
     private val resolve: suspend (String) -> Pair<String, FilterSet>,
-    /** (pkg, trace, include, exc, archivo de arranque o null, nativeTls, traceMain, memCap, late). */
-    private val daemonLaunch: (String, Boolean, List<String>, Int, String?, Boolean, Boolean, String, Boolean) -> Result<Int>,
+    /** (pkg, trace, include, exc, archivo de arranque o null, nativeTls, traceMain, memCap, late, procs, webviewDbg) → respuesta del daemon `ok <pid>[ procs-ignored]`. */
+    private val daemonLaunch: (String, Boolean, List<String>, Int, String?, Boolean, Boolean, String, Boolean, List<String>, Boolean) -> Result<String>,
     private val connect: (Int) -> AgentLink,
     /** Si viene, sustituye a [connect] y recibe también el paquete (para verificar el uid del socket). */
     private val connectApp: ((String, Int) -> AgentLink)? = null,
@@ -96,6 +96,11 @@ class SessionController(
     private val pinPerf: () -> Result<Unit> = { Result.success(Unit) },
     /** Espera base entre reenvíos del HOOKS_ADD de los presets mientras queden pendientes (inyectable en tests). */
     private val fwRefreshMs: Long = 2_000,
+    /** `agents` del daemon: (pid, proceso) de los procesos de la app que ya tienen agente (para grabar los hijos de `procs`). */
+    private val childAgents: (String) -> List<Pair<Int, String>> = { emptyList() },
+    /** Cuánto se espera a que un hijo de `procs` tenga agente (el daemon lo vigila 180 s: puede spawnear al dar Play). */
+    private val childWaitMs: Long = 180_000,
+    private val childPollMs: Long = 1_000,
 ) {
     private val reqIds = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -151,7 +156,8 @@ class SessionController(
     }
 
     /** Una sesión por lanzamiento; relanzar la misma app cierra la anterior. */
-    fun launch(pkg: String, traceFromStart: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false) = start(pkg, traceFromStart, reconnectPid = null, traceMain = traceMain, nativeTls = nativeTls, memCap = memCap, late = late)
+    fun launch(pkg: String, traceFromStart: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false, procs: List<String> = emptyList(), webviewDbg: Boolean = false) =
+        start(pkg, traceFromStart, reconnectPid = null, traceMain = traceMain, nativeTls = nativeTls, memCap = memCap, late = late, procs = procs, webviewDbg = webviewDbg)
 
     /**
      * Tras reiniciarse el Inspector (su proceso murió con apps grabando): si [pkg] no tiene sesión en este
@@ -174,14 +180,14 @@ class SessionController(
         start(pkg, false, reconnectPid = p)
     }
 
-    private fun start(pkg: String, trace: Boolean, reconnectPid: Int?, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false) {
+    private fun start(pkg: String, trace: Boolean, reconnectPid: Int?, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false, procs: List<String> = emptyList(), webviewDbg: Boolean = false) {
         val job: Job
         synchronized(lock) {
             val gen = (gens[pkg] ?: 0) + 1
             gens[pkg] = gen
             val prev = jobs[pkg]
             _live.update { it + (pkg to LiveSession(pkg, 0, 0, 0, trace, SessionState.STARTING, pid = reconnectPid ?: 0)) }
-            job = scope.launch(start = CoroutineStart.LAZY) { run(gen, pkg, trace, prev, reconnectPid, traceMain, nativeTls, memCap, late) }
+            job = scope.launch(start = CoroutineStart.LAZY) { run(gen, pkg, trace, prev, reconnectPid, traceMain, nativeTls, memCap, late, procs, webviewDbg) }
             jobs[pkg] = job
         }
         job.start()
@@ -193,13 +199,15 @@ class SessionController(
         if (pid > 0 && runCatching { probe(pkg, pid) }.getOrDefault(false)) disconnected(gen, pkg, pid, msg) else fail(gen, pkg, msg)
     }
 
-    private suspend fun run(gen: Int, pkg: String, trace: Boolean, prev: Job?, reconnectPid: Int?, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false) {
+    private suspend fun run(gen: Int, pkg: String, trace: Boolean, prev: Job?, reconnectPid: Int?, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false, procs: List<String> = emptyList(), webviewDbg: Boolean = false) {
         var link: AgentLink? = null
         var pid = reconnectPid ?: 0
         // Un solo emisor por conexión: los HOOKS_ADD (pantallas y luego capturas) salen en el orden en que se encolan.
         val outbox = kotlinx.coroutines.channels.Channel<() -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         val sender = scope.launch { for (job in outbox) runCatching(job) }
         var capTimer: Job? = null
+        var childJobs = emptyList<Job>()
+        var childProcs = procs
         try {
             prev?.cancelAndJoin()
             val (version, filters) = resolve(pkg)
@@ -262,7 +270,13 @@ class SessionController(
                 cfgSent = cfg != null
                 // Un gancho hw pre-armado necesita perf_event_paranoid bajo antes de que arranque la app.
                 if (cfgSent && nhookCfgs.any { it.hw }) pinPerf().onFailure { notices += "No se pudo bajar perf_event_paranoid para los ganchos nativos hw pre-armados (${it.message})" }
-                pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg), cfg, nativeTls, traceMain, memCap, late).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
+                val reply = daemonLaunch(pkg, trace, filters.include, excMode(pkg), cfg, nativeTls, traceMain, memCap, late, procs, webviewDbg).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
+                pid = com.lordmacu.inspector.daemon.DaemonClient.parsePid(reply).getOrElse { throw LaunchFailure("daemon: $reply") }
+                // late/packer: el daemon adjunta solo al principal y lo dice; sin esto se esperaría a los hijos en balde
+                if (procs.isNotEmpty() && reply.trim().endsWith(" procs-ignored")) {
+                    notices += "procs no se aplicó (adjuntar tardío por late o packer detectado): solo se graba el proceso principal"
+                    childProcs = emptyList()
+                }
             }
             synchronized(lock) { pids[pkg] = pid }
             val l = try { connectApp?.invoke(pkg, pid) ?: connect(pid) } catch (e: IOException) {
@@ -272,6 +286,9 @@ class SessionController(
             synchronized(lock) { links[pkg] = l }
             l.send(Commands.filters(tr.filters.include, tr.filters.exclude))
             if (trace) l.send(Commands.start())
+            // procs=: cada hijo se graba como otra sesión de la app en cuanto su agente aparece; viven lo que la sesión principal.
+            val mainPid = pid
+            childJobs = childProcs.map { proc -> scope.launch { recordChild(gen, pkg, proc, mainPid, version, trace, tr.filters, NameResolver.of(d)) } }
             update(gen, pkg) {
                 (it ?: LiveSession(pkg, 0, 0, 0, trace)).copy(
                     state = SessionState.RECORDING, pid = pid, notice = notices.joinToString(" · ").ifEmpty { null }, captures = capInit, stateWatches = stateInit,
@@ -541,7 +558,7 @@ class SessionController(
             fail(gen, pkg, "error: ${e.message}")
         } finally {
             runCatching { link?.close() }
-            outbox.close(); sender.cancel(); capTimer?.cancel()
+            outbox.close(); sender.cancel(); capTimer?.cancel(); childJobs.forEach { it.cancel() }
             synchronized(lock) {
                 if (links[pkg] === link) links.remove(pkg)
                 rpcs.remove(pkg)?.onDisconnected()
@@ -553,6 +570,38 @@ class SessionController(
             // si murió o se paró la sesión, se fueron con ella. Una sesión más nueva de la app es dueña de sus claves.
             val appGone = synchronized(lock) { gens[pkg] == gen && _live.value[pkg]?.state != SessionState.DISCONNECTED }
             if (appGone) scope.launch { hwRelease { it.startsWith("$pkg|") } }
+        }
+    }
+
+    /**
+     * Graba el proceso hijo [proc] (`procs=`) como otra sesión de [pkg] (su nombre lleva el proceso). Espera a que el daemon
+     * le inyecte el agente (puede spawnear al dar Play), se conecta, manda los filtros y la traza como al principal y graba
+     * hasta que se corte o se cancele la sesión principal. Los fallos quedan como aviso de la sesión principal.
+     * shortcut: el hijo no tiene freno automático ni ganchos de pantalla/capturas/intervención (solo traza y eventos del agente); sumar si hace falta.
+     */
+    private suspend fun recordChild(gen: Int, pkg: String, proc: String, mainPid: Int, version: String, trace: Boolean, filters: FilterSet, names: NameResolver) {
+        fun warn(msg: String) = update(gen, pkg) { cur ->
+            (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c -> c.copy(notice = listOfNotNull(c.notice, msg).joinToString(" · ")) }
+        }
+        val deadline = clock() + childWaitMs
+        var cpid = 0
+        while (cpid == 0) {
+            cpid = runCatching { childAgents(pkg) }.getOrDefault(emptyList()).firstOrNull { it.second == proc && it.first != mainPid }?.first ?: 0
+            if (cpid != 0) break
+            if (clock() >= deadline) { warn("El proceso $proc no tuvo agente en ${childWaitMs / 1000} s: no se grabó"); return }
+            delay(childPollMs)
+        }
+        val l = try { connectApp?.invoke(pkg, cpid) ?: connect(cpid) } catch (e: IOException) { warn("No se pudo conectar a $proc (pid $cpid): ${e.message}"); return }
+        try {
+            l.send(Commands.filters(filters.include, filters.exclude))
+            if (trace) l.send(Commands.start())
+            recorder.record(pkg, version, cpid, l.messages(), names = names, proc = proc) { }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            warn("Se cortó la grabación de $proc (pid $cpid): ${e.message}")
+        } finally {
+            runCatching { l.close() }
         }
     }
 

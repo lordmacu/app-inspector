@@ -53,10 +53,10 @@ object InspectorConnection {
     }
 
     /** Pasa el servicio a primer plano (para que la grabación sobreviva) y lanza [pkg] con el agente. */
-    suspend fun launch(context: Context, pkg: String, traceFromStart: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false) {
+    suspend fun launch(context: Context, pkg: String, traceFromStart: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false, procs: List<String> = emptyList(), webviewDbg: Boolean = false) {
         val app = context.applicationContext
         app.startForegroundService(Intent(app, InspectorService::class.java))
         bind(app)
-        service.filterNotNull().first().launch(pkg, traceFromStart, traceMain, nativeTls, memCap, late)
+        service.filterNotNull().first().launch(pkg, traceFromStart, traceMain, nativeTls, memCap, late, procs, webviewDbg)
     }
 }

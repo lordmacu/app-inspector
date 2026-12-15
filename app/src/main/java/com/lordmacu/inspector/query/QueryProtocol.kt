@@ -11,7 +11,7 @@ sealed interface QueryRequest {
     data class Shot(val pkg: String, val id: Long) : QueryRequest
     /** Tras la línea siguen [bytes] bytes del mapping.txt. */
     data class MappingPut(val pkg: String, val version: String, val bytes: Long) : QueryRequest
-    data class Launch(val pkg: String, val trace: Boolean, val traceMain: Boolean = false, val nativeTls: Boolean = false, val memCap: String = "", val late: Boolean = false) : QueryRequest
+    data class Launch(val pkg: String, val trace: Boolean, val traceMain: Boolean = false, val nativeTls: Boolean = false, val memCap: String = "", val late: Boolean = false, val procs: List<String> = emptyList(), val webviewDbg: Boolean = false) : QueryRequest
     /** Adopta el agente ya inyectado en [pid] (sin relanzar la app). */
     data class Reconnect(val pkg: String, val pid: Int) : QueryRequest
     /** [session] null = la viva (o la última guardada). */
@@ -928,16 +928,23 @@ object QueryProtocol {
             p[0] == "snapshot" && p.size == 2 -> QueryRequest.Snapshot(pkg)
             p[0] == "shot" && p.size == 3 -> p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Shot(pkg, it) }
             p[0] == "launch" && p.size >= 3 && (p[2] == "0" || p[2] == "1") -> {
-                // tokens opcionales tras trace: main posicional (0|1), nativetls=1, memcap=<mod> y/o late=1, en cualquier orden.
+                // tokens opcionales tras trace: main posicional (0|1), nativetls=1, memcap=<mod>, late=1, procs=a,b y/o webviewdbg=1, en cualquier orden.
                 val rest = p.drop(3)
                 val tls = rest.count { it == "nativetls=1" }
                 val mains = rest.filter { it == "0" || it == "1" }
                 val memcaps = rest.filter { it.startsWith("memcap=") }
                 val memCap = memcaps.firstOrNull()?.removePrefix("memcap=") ?: ""
                 val late = rest.count { it == "late=1" }
-                if (tls <= 1 && mains.size <= 1 && memcaps.size <= 1 && late <= 1 && rest.size == tls + mains.size + memcaps.size + late &&
+                val wv = rest.count { it == "webviewdbg=1" }
+                val procsToks = rest.filter { it.startsWith("procs=") }
+                val procs = procsToks.firstOrNull()?.removePrefix("procs=")?.split(',') ?: emptyList()
+                // como ProcPlan del daemon: hasta 8, distintos, del mismo paquete y nunca el principal
+                val procsOk = procs.size <= com.lordmacu.inspector.daemon.ProcPlan.MAX_PROCS && procs.distinct().size == procs.size &&
+                    procs.all { it != pkg && PackageGuard.isValidProcessName(pkg, it) }
+                if (tls <= 1 && mains.size <= 1 && memcaps.size <= 1 && late <= 1 && wv <= 1 && procsToks.size <= 1 && procsOk &&
+                    rest.size == tls + mains.size + memcaps.size + late + wv + procsToks.size &&
                     AgentOptions.validMemCap(memCap) && memcaps.all { it.length > "memcap=".length })
-                    QueryRequest.Launch(pkg, p[2] == "1", mains.firstOrNull() == "1", tls == 1, memCap, late == 1)
+                    QueryRequest.Launch(pkg, p[2] == "1", mains.firstOrNull() == "1", tls == 1, memCap, late == 1, procs, wv == 1)
                 else null
             }
             p[0] == "reconnect" && p.size == 3 -> p[2].toIntOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Reconnect(pkg, it) }

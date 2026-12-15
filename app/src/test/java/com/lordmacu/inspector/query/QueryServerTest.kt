@@ -22,7 +22,7 @@ class QueryServerTest {
         override fun follow(pkg: String, session: Long?, hash: Int?, method: String?): ByteArray { calls += "follow $pkg $session $hash $method"; return "{}".toByteArray() }
         override fun sessions(pkg: String): ByteArray { calls += "sessions $pkg"; return "[]".toByteArray() }
         override fun exceptions(pkg: String, session: Long?): ByteArray { calls += "exceptions $pkg $session"; return "{}".toByteArray() }
-        override fun launch(pkg: String, trace: Boolean, traceMain: Boolean, nativeTls: Boolean, memCap: String, late: Boolean): ByteArray { calls += "launch $pkg $trace"; return "{}".toByteArray() }
+        override fun launch(pkg: String, trace: Boolean, traceMain: Boolean, nativeTls: Boolean, memCap: String, late: Boolean, procs: List<String>, webviewDbg: Boolean): ByteArray { calls += "launch $pkg $trace"; return "{}".toByteArray() }
         override fun memory(req: QueryRequest.MemoryQuery): ByteArray { calls += "memory $req"; return "{}".toByteArray() }
         override fun shot(pkg: String, id: Long): ByteArray { calls += "shot $pkg $id"; return byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 0) }
     }

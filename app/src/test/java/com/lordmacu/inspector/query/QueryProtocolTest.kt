@@ -43,6 +43,15 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Launch("com.x", true, nativeTls = true, late = true), QueryProtocol.parse("launch com.x 1 nativetls=1 late=1"))
         assertEquals(null, QueryProtocol.parse("launch com.x 1 late=0"))    // solo late=1
         assertNull(QueryProtocol.parse("launch com.x 1 late=1 bogus=1"))    // sigue rechazando tokens desconocidos
+        // procs= (hijos a grabar) y webviewdbg=1, en cualquier orden
+        assertEquals(QueryRequest.Launch("com.x", true, procs = listOf("com.x:a", "com.x:b"), webviewDbg = true), QueryProtocol.parse("launch com.x 1 webviewdbg=1 procs=com.x:a,com.x:b"))
+        assertEquals(QueryRequest.Launch("com.x", true, memCap = "libm.so", procs = listOf("com.x:a")), QueryProtocol.parse("launch com.x 1 procs=com.x:a memcap=libm.so"))
+        assertNull(QueryProtocol.parse("launch com.x 1 procs="))                // vacío
+        assertNull(QueryProtocol.parse("launch com.x 1 procs=com.y:a"))         // de otra app
+        assertNull(QueryProtocol.parse("launch com.x 1 procs=com.x"))           // el principal no es un hijo
+        assertNull(QueryProtocol.parse("launch com.x 1 procs=com.x:a,com.x:a")) // repetido
+        assertNull(QueryProtocol.parse("launch com.x 1 procs=" + (1..9).joinToString(",") { "com.x:p$it" }))  // más de 8
+        assertNull(QueryProtocol.parse("launch com.x 1 webviewdbg=0"))
         assertNull(QueryProtocol.parse("sh -c ls"))
         assertNull(QueryProtocol.parse("screen"))
     }

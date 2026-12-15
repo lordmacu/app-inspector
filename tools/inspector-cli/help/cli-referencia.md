@@ -51,7 +51,7 @@ Segundo CLI, sobre el mismo socket de consultas: `node tools/inspector-cli/bin/i
 | `inspector` (Node) | `ctl.ps1` |
 |---|---|
 | `devices`, `help [tema] [sección]`, `permission <pkg> <call\|intervene> <on\|off>` | no existen (`permission` = `allow-call <pkg> on\|off` / `iv <pkg> allow on\|off`) |
-| `launch <pkg> [--trace] [--main] [--native-tls] [--wait [s]]` (`--wait`: espera a una sesión viva nueva, 30 s por defecto, máx. 120, y devuelve `ready`, `sessionId`, `pid`) | `app-launch <pkg> [--trace] [--main] [--native-tls]` (sin `--wait`) |
+| `launch <pkg> [--trace] [--main] [--native-tls] [--webview-dbg] [--memcap <módulo>] [--procs <p1,p2>] [--late] [--wait [s]]` (`--wait`: espera a una sesión viva nueva, 30 s por defecto, máx. 120, y devuelve `ready`, `sessionId`, `pid`) | `app-launch <pkg> [--trace] [--main] [--native-tls]` (sin `--wait`) |
 | `reconnect <pkg> <pid>` | `app-reconnect <pkg> <pid>` |
 | `screenshot <pkg> [--out f.png]` | `snapshot <pkg> --png <archivo>` |
 | `tap <pkg> (--view v\|--id n) [--long]`, `swipe <pkg> …`, `input <pkg> [--view v] [--text t] [--key k]` | `ui-tap`, `ui-swipe`, `ui-input`; **ojo**: el `tap <pkg> <sesión> <n>` de `ctl` es otro comando (qué corrió tras el toque `n`) |
@@ -91,12 +91,15 @@ tools\ctl.ps1 launch com.arkiv.player.light --trace --exc 2 --include com.arkiv.
 Pide **a la app Inspector** (no al daemon) que lance una app; necesita el servicio de accesibilidad activo.
 
 ```
-app-launch <pkg> [--trace] [--main] [--native-tls] [--memcap <módulo>]
+app-launch <pkg> [--trace] [--main] [--native-tls] [--late] [--webview-dbg] [--memcap <módulo>] [--procs <p1,p2>]
 ```
 
 - `--trace`: traza desde el arranque (internamente `launch <pkg> 1`; sin el flag, `0`).
 - `--native-tls`: captura el TLS **nativo** (BoringSSL/Cronet) que los ganchos Java no ven; apagada por defecto. Úsala **sin** `--trace` (modo liviano). Ver [`captura-tls-nativa.md`](captura-tls-nativa.md).
 - `--memcap <módulo>`: captura el claro de un cliente nativo que cifra en su propia lib (GOT hook de `memcpy`), como eventos `events --category memcap`. Ver [`captura-tls-nativa.md`](captura-tls-nativa.md). Esta es la ruta que **graba** (el `launch` directo no).
+- `--procs <p1,p2>`: además del principal, inyecta el agente en esos procesos hijo (nombre completo, hasta 8) y **graba cada uno como otra sesión de la app** (`sessions <pkg>`: el nombre lleva el proceso).
+- `--webview-dbg`: depuración del WebView desde el arranque.
+- `--late`: adjunta a la app ya abierta sin relanzarla (anti-tamper); no atiende `--procs`.
 - `--main`: incluye el hilo principal (UI) en la traza; por defecto no, para no saturar la app (ANR).
 
 ```powershell

@@ -113,10 +113,9 @@ Para volcar esas vistas a una **colección Postman** (empareja request↔respons
 
 ## 7. Límites conocidos
 
-- `--memcap` solo está cableado por **CLI `app-launch`**. La tool **MCP** (`inspector_launch`) y la **UI web** no lo
-  exponen todavía (cablearlo = espejar `nativeTls` en `tools/inspector-cli/*` y `QueryProtocol` ya hecho el lado Kotlin).
-- `app-launch` no pasa `--procs`: si el claro va por un **proceso hijo** (`:streaming`), ese hijo solo se engancha
-  cuando carga la lib y el reintento lo alcanza. En la app de ejemplo el claro útil salió por el proceso principal.
+- `--memcap` está en `ctl.ps1 app-launch`, en el CLI (`inspector launch --memcap`), en el MCP (`inspector_launch {memcap}`) y en el panel web.
+- Si el claro va por un **proceso hijo** (`:streaming`), pásalo también en `procs` (`--procs`): el hijo recibe el mismo
+  `memcap` y se graba como otra sesión de la app. En la app de ejemplo el claro útil salió por el proceso principal.
 - Cuerpos chicos (peticiones firmadas ~100–150 B) caben en **un** `memcpy` → se ven enteros. **Respuestas grandes**
   (variantes, decenas de KB) salen **fragmentadas** en varios eventos `memcap`; hay que reensamblar a mano por `find-value`.
 - `elfgot` deja la página del slot GOT en R|W (no restaura RELRO). Ver el `shortcut:` en `agent/src/elfgot.cpp`.

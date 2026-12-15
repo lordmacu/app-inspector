@@ -83,7 +83,8 @@ class InspectorService : Service() {
                 val v = versionOf(pkg)
                 v to InspectorSettings.getInstance(applicationContext).effective(pkg, v).first()
             },
-            daemonLaunch = { pkg, trace, include, exc, cfg, nativeTls, traceMain, memCap, late -> daemon.launch(pkg, trace, include, exc, cfg, nativeTls = nativeTls, traceMain = traceMain, memCap = memCap, late = late) },
+            daemonLaunch = { pkg, trace, include, exc, cfg, nativeTls, traceMain, memCap, late, procs, webviewDbg -> daemon.launchReply(pkg, trace, include, exc, cfg, procs = procs, nativeTls = nativeTls, traceMain = traceMain, webviewDbg = webviewDbg, memCap = memCap, late = late) },
+            childAgents = { pkg -> daemon.agents(pkg).map { DaemonClient.parseAgents(it) }.getOrDefault(emptyList()) },
             excMode = { pkg -> InspectorSettings.getInstance(applicationContext).excMode(pkg).first() },
             allowCall = { pkg -> InspectorSettings.getInstance(applicationContext).allowCall(pkg).first() },
             connect = { throw java.io.IOException("sin verificación de uid: se usa connectApp") },  // connectApp siempre está presente; sin uid esperado un impostor se haría pasar por el agente
@@ -221,7 +222,7 @@ class InspectorService : Service() {
     private fun versionOf(pkg: String): String =
         runCatching { packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull() ?: "?"
 
-    fun launch(pkg: String, traceFromStart: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false) = controller.launch(pkg, traceFromStart, traceMain, nativeTls, memCap, late)
+    fun launch(pkg: String, traceFromStart: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false, procs: List<String> = emptyList(), webviewDbg: Boolean = false) = controller.launch(pkg, traceFromStart, traceMain, nativeTls, memCap, late, procs, webviewDbg)
     fun setCapturing(pkg: String, on: Boolean) = controller.setCapturing(pkg, on)
     fun pushFilters(pkg: String) = controller.pushFilters(pkg)
     fun reconnect(pkg: String, pid: Int? = null) = controller.reconnect(pkg, pid)

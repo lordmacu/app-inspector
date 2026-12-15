@@ -98,9 +98,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     // SQLiteOpenHelper envuelve onUpgrade en una transacción: si algo falla se revierte todo y la versión no sube.
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = upgrade(db, oldVersion, newVersion)
 
-    fun openSession(versionName: String, pid: Int, startedAt: Long): Long {
+    fun openSession(versionName: String, pid: Int, startedAt: Long, proc: String? = null): Long {
         val cv = ContentValues().apply {
-            put("name", "Sesión $versionName · pid $pid")
+            put("name", "Sesión $versionName · pid $pid" + (proc?.let { " · $it" } ?: ""))
             put("version_name", versionName)
             put("pid", pid)
             put("started_at", startedAt)

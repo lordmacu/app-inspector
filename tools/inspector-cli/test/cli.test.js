@@ -109,6 +109,10 @@ test('get, methods y launch arman su línea', async () => {
   assert.equal(srv.lines.at(-1), `launch ${PKG} 1 late=1`);
   assert.equal((await run(NV, 'launch', PKG, '--trace', '--native-tls', '--late')).code, 0);
   assert.equal(srv.lines.at(-1), `launch ${PKG} 1 nativetls=1 late=1`);
+  assert.equal((await run(NV, 'launch', PKG, '--memcap', 'libranger-jni.so', '--late')).code, 0);
+  assert.equal(srv.lines.at(-1), `launch ${PKG} 0 memcap=libranger-jni.so late=1`);
+  assert.equal((await run(NV, 'launch', PKG, '--trace', '--procs', `${PKG}:catalog`, '--webview-dbg')).code, 0);
+  assert.equal(srv.lines.at(-1), `launch ${PKG} 1 procs=${PKG}:catalog webviewdbg=1`);
 });
 
 test('ops.launch arma procs= tras el trace (antes de nativetls/late)', async () => {
