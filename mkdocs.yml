@@ -98,6 +98,7 @@ nav:
       - Usar la app como oráculo de firma: recetas/oraculo-de-firma.md
       - Sacar el dex descifrado de memoria: recetas/dex-de-memoria.md
       - Volcar una clase viva (estructura y bytecode): recetas/volcar-clase.md
+      - De un .dex a smali/Java legible: recetas/decompilar-dex.md
       - ¿Quién lee este valor?: recetas/quien-lee-un-valor.md
 
 plugins:

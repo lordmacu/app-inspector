@@ -8,7 +8,7 @@ import { toolDefinitions } from '../lib/tools.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const dir = path.join(root, 'website/recetas');
-const SLUGS = ['primer-vistazo', 'capturar-red', 'rastrear-un-valor', 'migas-de-pan', 'clase-ofuscada', 'vigilar-un-valor', 'falsear-respuesta', 'breakpoints', 'buscar-en-memoria', 'recuperar-clave-hmac', 'cripto-en-memoria', 'captura-tls-nativo', 'red-por-go', 'congelar-proceso', 'anti-tamper-late', 'sin-tocar-text', 'capturas-de-metodo', 'oraculo-de-firma', 'dex-de-memoria', 'volcar-clase', 'quien-lee-un-valor'];
+const SLUGS = ['primer-vistazo', 'capturar-red', 'rastrear-un-valor', 'migas-de-pan', 'clase-ofuscada', 'vigilar-un-valor', 'falsear-respuesta', 'breakpoints', 'buscar-en-memoria', 'recuperar-clave-hmac', 'cripto-en-memoria', 'captura-tls-nativo', 'red-por-go', 'congelar-proceso', 'anti-tamper-late', 'sin-tocar-text', 'capturas-de-metodo', 'oraculo-de-firma', 'dex-de-memoria', 'volcar-clase', 'decompilar-dex', 'quien-lee-un-valor'];
 const SECCIONES = ['## Qué vamos a usar', '## La técnica (en general)', '## Consejos'];
 const tools = new Map(toolDefinitions().map((t) => [t.name, t]));
 const leer = (slug, ext = 'md') => {
