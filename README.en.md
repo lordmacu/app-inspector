@@ -43,6 +43,9 @@ flowchart LR
   classDef signal fill:#F5B14C,stroke:#F5B14C,color:#1E1B4B
   class ia,term,cli,svc,dmn brand
   class ag signal
+  style pc fill:none,stroke:#818CF8,stroke-dasharray:5 4
+  style tel fill:none,stroke:#818CF8,stroke-dasharray:5 4
+  style obj fill:none,stroke:#F5B14C,stroke-dasharray:5 4
 ```
 
 The agent lives inside the app you inspect and never touches the APK. The phone records every session; from the PC, you or an AI query and intervene over adb.

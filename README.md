@@ -43,6 +43,9 @@ flowchart LR
   classDef senal fill:#F5B14C,stroke:#F5B14C,color:#1E1B4B
   class ia,term,cli,svc,dmn marca
   class ag senal
+  style pc fill:none,stroke:#818CF8,stroke-dasharray:5 4
+  style tel fill:none,stroke:#818CF8,stroke-dasharray:5 4
+  style obj fill:none,stroke:#F5B14C,stroke-dasharray:5 4
 ```
 
 El agente vive dentro de la app que inspeccionás y no toca el APK. El teléfono graba cada sesión; desde la PC, vos o una IA consultan e intervienen por adb.
