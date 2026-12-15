@@ -40,8 +40,8 @@ export async function decompile({ dex, outDir, tool = 'baksmali' }, env = proces
   if (!/\.dex$/i.test(dexPath) || !(await stat(dexPath).catch(() => null))?.isFile()) throw new InspectorError(`decompile: ${dex} no es un .dex existente`, 2);
   const resolved = resolveTool(tool, env, which);
   if (!resolved.kind) throw new InspectorError(tool === 'baksmali'
-    ? 'no encontré baksmali: instalalo y ponelo en PATH, o apuntá INSPECTOR_BAKSMALI al .jar'
-    : 'no encontré jadx: instalalo y ponelo en PATH, o apuntá INSPECTOR_JADX al binario/.jar', 2);
+    ? 'no encontré baksmali. Bajá el fat-jar EJECUTABLE (p. ej. baksmali-2.5.2.jar de las releases de smali) y apuntá INSPECTOR_BAKSMALI a ese .jar, o poné `baksmali` en PATH. OJO: el artefacto de Maven Central org.smali:baksmali es la LIBRERÍA, no es ejecutable con `java -jar`.'
+    : 'no encontré jadx: bajá jadx (https://github.com/skylot/jadx/releases) y poné `jadx` en PATH, o apuntá INSPECTOR_JADX al binario.', 2);
   const { cmd, args } = decompileCmd(tool, resolved, dexPath, outAbs, which);
   await mkdir(outAbs, { recursive: true });
   const err = await new Promise((resolve, reject) => {

@@ -34,7 +34,7 @@ test('no encontrada → null y error claro (código 2)', async () => {
   try {
     writeFileSync('a.dex', 'dex');
     await assert.rejects(decompile({ dex: 'a.dex', outDir: 'o' }, {}, none),
-      { code: 2, message: 'no encontré baksmali: instalalo y ponelo en PATH, o apuntá INSPECTOR_BAKSMALI al .jar' });
+      (e) => e.code === 2 && /no encontré baksmali/.test(e.message));
     await assert.rejects(decompile({ dex: '../a.dex', outDir: 'o' }, {}, none), { code: 2 });
   } finally { process.chdir(prev); }
 });
