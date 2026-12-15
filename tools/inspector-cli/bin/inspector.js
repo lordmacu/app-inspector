@@ -12,10 +12,11 @@ import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial, p
 import { helpIndex, readTopic, toolsCatalog, pickSection } from '../lib/help.js';
 import { toolDefinitions, captureScreenshot, closeWebviewSessions } from '../lib/tools.js';
 import { provisionHelperAgent } from '../lib/helperagent.js';
+import { decompile } from '../lib/decompile.js';
 import { pkgOfApk, ensureInstalled, ensureEnabled, launchRetrying } from '../lib/apkinstall.js';
 
 const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'observe', 'watch', 'full', 'off', 'all', 'list', 'reinstall', 'late']);
-const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out', 'view', 'id', 'text', 'key', 'from', 'to', 'port', 'host', 'iface', 'seconds', 'max', 'pid', 'filter', 'chain', 'format']);
+const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out', 'view', 'id', 'text', 'key', 'from', 'to', 'port', 'host', 'iface', 'seconds', 'max', 'pid', 'filter', 'chain', 'format', 'tool']);
 const usage = (m) => new InspectorError(m, 2);
 
 function parseArgs(argv) {
@@ -36,7 +37,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|methods-live|call|pin|unpin|find-value|read|dex-dump|class-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|pcap|tools|tool|raw> …\n  class-dump <pkg> <Clase> --out <dir> [--format dex|listing]: baja UNA clase viva por nombre; dex (jadx, exige runtime debuggable) o listing (texto por GetBytecodes, funciona en físico)\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--late] [--wait [segundos]] (--late: adjunta a la app ya abierta sin relanzarla, para apps anti-tamper) / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg|ruta.apk> [--reinstall] [--main] [--native-tls]: (con .apk: instala si falta —o reinstala con --reinstall— y habilita) relanza con traza (--main incluye el hilo UI; --native-tls captura TLS nativo), espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  pcap <pkg> --port n [--host ip] [--iface i|any] [--seconds s] [--max n] [--out archivo.pcap]: captura de red (root) a un .pcap; con --out lo baja al PC\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  tools: lista las herramientas del MCP (nombre, título, si está en --read-only)\n  tool <nombre> [<json>|@archivo.json] [--read-only]: ejecuta una herramienta del MCP (con o sin prefijo inspector_) validando con su esquema\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|methods-live|call|pin|unpin|find-value|read|dex-dump|class-dump|decompile|state|prefs|read-file|net-pin|net-capture-rule|permission|pcap|tools|tool|raw> …\n  class-dump <pkg> <Clase> --out <dir> [--format dex|listing]: baja UNA clase viva por nombre; dex (jadx, exige runtime debuggable) o listing (texto por GetBytecodes, funciona en físico)\n  decompile <dexfile> --out <dir> [--tool baksmali|jadx]: decompila un .dex ya bajado (baksmali por defecto; INSPECTOR_BAKSMALI/INSPECTOR_JADX o PATH)\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--late] [--wait [segundos]] (--late: adjunta a la app ya abierta sin relanzarla, para apps anti-tamper) / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg|ruta.apk> [--reinstall] [--main] [--native-tls]: (con .apk: instala si falta —o reinstala con --reinstall— y habilita) relanza con traza (--main incluye el hilo UI; --native-tls captura TLS nativo), espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  pcap <pkg> --port n [--host ip] [--iface i|any] [--seconds s] [--max n] [--out archivo.pcap]: captura de red (root) a un .pcap; con --out lo baja al PC\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  tools: lista las herramientas del MCP (nombre, título, si está en --read-only)\n  tool <nombre> [<json>|@archivo.json] [--read-only]: ejecuta una herramienta del MCP (con o sin prefijo inspector_) validando con su esquema\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const isApk = (x) => /\.apk$/i.test(x ?? '') && existsSync(x);
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls'), late: a.flags.has('late') });
@@ -197,6 +198,12 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
     const a = cmd === 'raw' ? { pos: [], o: {}, flags: new Set() } : parseArgs(rest);
     for (const f of g.flags) a.flags.add(f);
     hum = a.flags.has('human');
+    if (cmd === 'decompile') {
+      if (a.pos.length < 1 || !a.o.out) throw usage('uso: inspector decompile <dexfile> --out <dir> [--tool baksmali|jadx]');
+      const r = await decompile({ dex: a.pos[0], outDir: a.o.out, tool: a.o.tool });
+      out(hum ? human(r) : JSON.stringify(r));
+      return 0;
+    }
     const early = cmd === 'devices' ? { devices: await listDevices() } : cmd === 'help' ? await help(a.pos[0], g.serial ?? a.o.serial, a.pos[1]) : null;
     if (early) { out(hum ? human(early) : JSON.stringify(early)); return 0; }
     if (cmd === 'screenshot') {

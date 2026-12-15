@@ -27,6 +27,7 @@ import { reconstructUdp } from './udpreconstruct.js';
 import { diffCaptures } from './diff.js';
 import { toPostman, fromOps } from './postman.js';
 import { provisionHelperAgent } from './helperagent.js';
+import { decompile } from './decompile.js';
 import { pkgOfApk, ensureInstalled, ensureEnabled, launchRetrying } from './apkinstall.js';
 
 const HEX_ADDR = /^0x[0-9a-fA-F]{1,16}$/;
@@ -856,6 +857,12 @@ export function toolDefinitions({ readOnly = false } = {}) {
           await ask(ops.pin(a.pkg, handle, false)).catch(() => {}); // suelta el byte[] fijado
         }
       }),
+    def('inspector_decompile', 'Decompilar un .dex ya bajado (baksmali/jadx)',
+      'Corre un decompilador externo sobre un .dex YA bajado al PC (el de inspector_dex_dump o inspector_class_dump format:dex) y escribe la salida en outDir. baksmali (por defecto) da smali con nombres resueltos y no crashea; jadx da Java best-effort. Busca la herramienta en INSPECTOR_BAKSMALI / INSPECTOR_JADX (un .jar se ejecuta con java -jar) o en PATH; si no está, error claro. Devuelve {outDir, tool, ok, files}. dex y outDir son rutas relativas al directorio actual (sin ..). Timeout 120 s. No toca el dispositivo.',
+      { dex: z.string().min(1).describe('Ruta relativa (sin ..) del .dex en el PC, p. ej. dumps/dex-0x7f000000.dex'),
+        outDir: z.string().min(1).describe('Directorio relativo del PC donde escribir la salida, p. ej. dumps/smali'),
+        tool: z.enum(['baksmali', 'jadx']).optional().describe('baksmali (por defecto) o jadx') }, RO,
+      (a) => decompile({ dex: a.dex, outDir: a.outDir, tool: a.tool })),
     def('inspector_classes', 'Listar clases por interfaz o forma',
       'Enumera clases CARGADAS (incl. ofuscadas) que implementan una interfaz (implements, p. ej. "okhttp3.Interceptor") o que declaran un método armable con un retorno JNI dado (returns, p. ej. "[B" = byte[], "Ljava/lang/String;"). Da EXACTAMENTE uno de implements/returns/assignableTo/declares/annotated/all (all: vuelca TODAS las clases del classloader de la app con sus métodos, sin filtro, forzando inApp; para apps packeadas donde las clases reales solo existen tras descifrar) (assignableTo: subclases de una clase o interfaz, p. ej. "android.app.Activity"; declares: nombre de método exacto, sin clase, p. ej. "mkSumStrings": qué clases de la app lo declaran, útil porque R8 repite nombres cortos entre paquetes; incluye métodos sin argumentos, excluye <init> y nativos y, si hay nativos con ese nombre, la respuesta trae nativeSkipped: no se arman por breakpoint, usa native_hook; annotated: filtro por subcadena del tipo de anotación, p. ej. "retrofit2.http." o "SerializedName", o "*"; exige inApp; mira clase, método, campo y parámetro por reflexión (solo anotaciones de retención RUNTIME; OJO, no es lectura pura: ART resuelve los valores de las anotaciones de TODAS las clases de la app al leerlas, así que un valor enum o Class inicializa ese tipo y corre su <clinit>, código de la app; la respuesta lo avisa en note) y devuelve por clase annotations:[{member, kind (class|method|field|parameter), text}] y en methods los métodos anotados, que se pueden pasar a capture; las entradas kind omitted/incomplete/error NO son coincidencias sino avisos: omitted = se recortó por tamaño, incomplete = el escaneo de esa clase no terminó por plazo, error = la reflexión falló en esa clase (p. ej. dependencia ausente) y no se pudo inspeccionar; no cuentan en total). inApp limita al classloader de la app (excluye el framework, incluye código reubicado por shading). Devuelve {total, truncated, scannedTo, classes:[{class, super, interfaces, methods:[{name, sig}]}]} con la firma JNI real y el descriptor completo de cada método (para fijar sobrecargas al capturar). Solo lectura; pagina con from (máx. 500 por página). Sirve para NOMBRAR al firmador ofuscado y luego capturarlo.',
       {

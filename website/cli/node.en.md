@@ -690,6 +690,38 @@ It prints `{path, total, sha256}`. With `listing`, operands (`const-string`, `in
 
 ---
 
+## `inspector decompile` — Decompile an already-downloaded .dex
+
+What it's for: runs `baksmali` (default) or `jadx` on a `.dex` already on the PC (from `dex-dump` or `class-dump --format dex`) and writes the output to a directory. It does not use the device.
+
+| | |
+|---|---|
+| **Syntax** | `inspector decompile <dexfile> --out <directory> [--tool baksmali\|jadx]` |
+| **Permission** | None |
+| **MCP equivalent** | [`inspector_decompile`](../mcp/heap-java.md) |
+
+### Arguments and options
+
+| Argument / option | Required | Default | Description | Example |
+|---|---|---|---|---|
+| `<dexfile>` | yes | — | Relative path (no `..`) of an existing `.dex`. | `dump/dex-0x7f000000.dex` |
+| `--out directory` | yes | — | Relative output directory (created). | `--out dump/smali` |
+| `--tool baksmali\|jadx` | no | `baksmali` | Decompiler. Looked up in `INSPECTOR_BAKSMALI` / `INSPECTOR_JADX` (`.jar` → `java -jar`) or in `PATH`. | `--tool jadx` |
+
+### Examples
+
+```bash
+node tools/inspector-cli/bin/inspector.js decompile dump/dex-0x7f000000.dex --out dump/smali
+```
+
+It prints `{outDir, tool, ok, files}`.
+
+### Notes and limits
+- If the tool is not found: "no encontré baksmali: instalalo y ponelo en PATH, o apuntá INSPECTOR_BAKSMALI al .jar".
+- 120 s timeout.
+
+---
+
 ## `inspector state` — Live state
 
 What it's for: watches fields, containers (StateFlow/LiveData/Compose) and native memory, and queries current value, history and origin. Before using it, read the recipe `help estado-en-vivo 0`.

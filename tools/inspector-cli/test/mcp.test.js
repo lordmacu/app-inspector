@@ -32,12 +32,12 @@ async function connect(opts = {}) {
 }
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
-  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_sqlite', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_native_crypto_scan', 'inspector_native_hwbp', 'inspector_native_hwbp_watch', 'inspector_native_hwbp_poll', 'inspector_native_hwbp_stop', 'inspector_native_hwbp_resume', 'inspector_native_trace_value', 'inspector_pcap', 'inspector_native_dump', 'inspector_export_postman', 'inspector_dex_dump', 'inspector_class_dump', 'inspector_classes', 'inspector_methods_live', 'inspector_help', 'inspector_intervention', 'inspector_analysis', 'inspector_heap_stats'];
+  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_sqlite', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_native_crypto_scan', 'inspector_native_hwbp', 'inspector_native_hwbp_watch', 'inspector_native_hwbp_poll', 'inspector_native_hwbp_stop', 'inspector_native_hwbp_resume', 'inspector_native_trace_value', 'inspector_pcap', 'inspector_native_dump', 'inspector_export_postman', 'inspector_dex_dump', 'inspector_class_dump', 'inspector_decompile', 'inspector_classes', 'inspector_methods_live', 'inspector_help', 'inspector_intervention', 'inspector_analysis', 'inspector_heap_stats'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_tap', 'inspector_swipe', 'inspector_input', 'inspector_undo_all', 'inspector_permission', 'inspector_pin'];
 
-test('--read-only lista 48 herramientas: 38 con readOnlyHint; inspector_launch, inspector_stop, inspector_analyze, inspector_reconnect, inspector_device, inspector_state, inspector_capture, inspector_panel e inspector_trace_set sin él', async () => {
+test('--read-only lista 49 herramientas: 39 con readOnlyHint; inspector_launch, inspector_stop, inspector_analyze, inspector_reconnect, inspector_device, inspector_state, inspector_capture, inspector_panel e inspector_trace_set sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 48);
+  assert.equal(tools.length, 49);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -58,9 +58,9 @@ test('inspector_trace_set en --read-only: encender/filtrar bloqueado, apagar per
   assert.ok(!off.isError, text(off));  // apagar la traza REDUCE la perturbación → permitido en solo lectura
 });
 
-test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => { // 59 = 48 read + 11 acciones
+test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => { // 60 = 49 read + 11 acciones
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 59);
+  assert.equal(tools.length, 60);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -440,7 +440,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 59);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 60);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {

@@ -372,6 +372,33 @@ Devuelve `{path, total, sha256}` sin los bytes.
 
 ---
 
+## `inspector_decompile` — Decompilar un .dex ya bajado
+
+Para qué sirve: corre `baksmali` (smali con nombres resueltos, no crashea) o `jadx` (Java, best-effort) sobre un `.dex` que ya está en el PC (el de `inspector_dex_dump` o `inspector_class_dump` con `format: dex`) y deja la salida en `outDir`. No toca el dispositivo. La herramienta se busca en `INSPECTOR_BAKSMALI` / `INSPECTOR_JADX` (un `.jar` se ejecuta con `java -jar`) o en `PATH`; si falta, error: «no encontré baksmali: instalalo y ponelo en PATH, o apuntá INSPECTOR_BAKSMALI al .jar».
+
+| | |
+|---|---|
+| **Permiso** | Ninguno |
+| **En `--read-only`** | Disponible |
+
+### Parámetros
+
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `dex` | string | sí | — | Ruta relativa (sin `..`) de un `.dex` existente en el PC. | `"dex": "dex-out/dex-0x7f000000.dex"` |
+| `outDir` | string | sí | — | Directorio relativo del PC donde se escribe la salida (se crea). | `"outDir": "dex-out/smali"` |
+| `tool` | string | no | `baksmali` | `baksmali` o `jadx`. | `"tool": "jadx"` |
+
+### Ejemplos
+
+```json
+{ "dex": "dex-out/dex-0x7f000000.dex", "outDir": "dex-out/smali" }
+```
+
+Devuelve `{outDir, tool, ok, files}`. Timeout de 120 s; si la herramienta sale con error, se devuelve su stderr recortado.
+
+---
+
 ## `inspector_dex_dump` — Volcar dex en memoria al PC
 
 Para qué sirve: cuando un packer descifra el código en memoria, busca esos archivos dex (incluidos los anónimos y los de `InMemoryDexClassLoader`) y los baja al PC para abrirlos con jadx.
